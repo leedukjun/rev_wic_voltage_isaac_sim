@@ -1,0 +1,39 @@
+{
+  "task": "fco_close",
+  "network": "5g_urllc",
+  "mode": "shared_autonomy",
+  "replay_mode": "joint_space_pd",
+  "renderer": "pathtracing",
+  "spp": 24,
+  "layout": "quad",
+  "cam_res": "960x540",
+  "resolution": "hd",
+  "wrist_body": "wrist_3_link",
+  "wrist_idx": 6,
+  "body_names": [
+    "base_link",
+    "shoulder_link",
+    "upper_arm_link",
+    "forearm_link",
+    "wrist_1_link",
+    "wrist_2_link",
+    "wrist_3_link"
+  ],
+  "joint_names": [
+    "shoulder_pan_joint",
+    "shoulder_lift_joint",
+    "elbow_joint",
+    "wrist_1_joint",
+    "wrist_2_joint",
+    "wrist_3_joint"
+  ],
+  "yaw_off_rad": 3.141593,
+  "init_align_err_mm": 0.0,
+  "mid_align_err_mm": 0.0,
+  "warmup_err_mm": 0.0,
+  "vel_ff_enabled": true,
+  "n_steps": 549,
+  "track_err_mean_mm": 0.61,
+  "track_err_max_mm": 4.69,
+  "render_time_s": 112.15
+}
