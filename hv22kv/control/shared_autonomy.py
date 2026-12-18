@@ -17,13 +17,15 @@ Supports 3 control modes:
 from __future__ import annotations
 
 import math
+from collections import deque
 from dataclasses import dataclass
 from enum import Enum
-from typing import Optional, Tuple
+from typing import Deque, Optional, Sequence, Tuple
 
 import numpy as np
 
 from hv22kv.constants import (
+    BLIND_TRAVEL_BUDGET_M,
     CLAMP_TARGET_POS,
     CLAMP_TORQUE_NOMINAL_NM,
     FCO_ANGLE_CLOSED_RAD,
@@ -39,6 +41,11 @@ from hv22kv.constants import (
 from hv22kv.control.safety_shield import ElectricalCBFSafetyShield, ShieldOutput
 from hv22kv.electrical.circuit_grid import CircuitState
 from hv22kv.network.channel_5g import LinkMetrics
+
+# Matched proportional tracking gain & torque rate shared identically by the local rule-based FSM
+# and the simulated human operator (eliminates artificial gain bias in teleop vs shared-autonomy tests).
+MATCHED_TRACKING_GAIN_P = 2.6
+MATCHED_TORQUE_RATE_NM_S = 16.0
 
 
 class TaskType(str, Enum):
@@ -85,6 +92,8 @@ class SharedAutonomyOutput:
     stage: str
     done: bool
     shield: ShieldOutput
+    watchdog_hold: bool = False
+    speed_cap_ratio: float = 1.0
 
 
 def _norm(v: np.ndarray) -> np.ndarray:
@@ -117,9 +126,10 @@ class AutonomousTaskPlanner:
             return self.clamp_target - 0.32 * self.clamp_axis, self.clamp_axis
         if self.task == TaskType.FCO_OPEN:
             ring = np.array(fco_ring_pos("C", FCO_ANGLE_CLOSED_RAD))
-            return ring + np.array([0.05, 0.20, -0.12]), self.fco_axis
+            return ring + np.array([0.05, 0.20, -0.10]), self.fco_axis
         ring = np.array(fco_ring_pos("C", FCO_ANGLE_OPEN_RAD))
-        return ring + np.array([-0.04, 0.04, -0.22]), self.fco_axis
+        # Offset outward (+Y) rather than deep downward (-Z) so the wrist stays well above the bucket rim
+        return ring + np.array([0.00, 0.14, -0.05]), self.fco_axis
 
     def compute(
         self,
@@ -159,7 +169,7 @@ class AutonomousTaskPlanner:
             wp = self.clamp_target
             spd_lim = 0.08
             if np.linalg.norm(tip_pos - wp) < 0.012:
-                torque_rate = 18.0  # tighten from 0 -> 25 N.m in ~1.4 s
+                torque_rate = MATCHED_TORQUE_RATE_NM_S
             if clamp_torque_nm >= CLAMP_TORQUE_NOMINAL_NM:
                 self.stage = "retract"
         elif self.stage == "retract":
@@ -173,7 +183,7 @@ class AutonomousTaskPlanner:
             spd_lim = 0.0
 
         err = wp - tip_pos
-        v_ai = 3.2 * err
+        v_ai = MATCHED_TRACKING_GAIN_P * err
         n = float(np.linalg.norm(v_ai))
         if n > spd_lim and n > 1e-9:
             v_ai *= spd_lim / n
@@ -190,9 +200,9 @@ class AutonomousTaskPlanner:
         ax = self.fco_axis
         stage_pt, _ = self.safe_staging_point()
         retract_pt = (
-            np.array(fco_ring_pos("C", end_ang)) + np.array([-0.04, 0.04, -0.22])
+            np.array(fco_ring_pos("C", end_ang)) + np.array([0.00, 0.14, -0.05])
             if opening
-            else np.array(fco_ring_pos("C", end_ang)) + np.array([0.05, 0.20, -0.12])
+            else np.array(fco_ring_pos("C", end_ang)) + np.array([0.05, 0.20, -0.10])
         )
         spd_lim = 0.45
 
@@ -208,15 +218,16 @@ class AutonomousTaskPlanner:
                 self._fco_arc_angle = fco_angle_rad
                 self.stage = "actuate"
         elif self.stage == "actuate":
-            # Decisive pull/push (~1.4 rad/s) to minimize arcing duration (EVN SOP)
+            # Advance reference smoothly with anti-windup (0.35 rad max lead lets matched gain 2.6 reach
+            # nominal ~0.35 m/s arc speed while still halting reference advance during watchdog holds)
             direction = 1.0 if opening else -1.0
-            self._fco_arc_angle += direction * 1.35 * dt
+            self._fco_arc_angle += direction * 1.15 * dt
             if opening:
-                self._fco_arc_angle = min(self._fco_arc_angle, end_ang)
+                self._fco_arc_angle = min(self._fco_arc_angle, fco_angle_rad + 0.35, end_ang)
             else:
-                self._fco_arc_angle = max(self._fco_arc_angle, end_ang)
+                self._fco_arc_angle = max(self._fco_arc_angle, fco_angle_rad - 0.35, end_ang)
             wp = np.array(fco_ring_pos("C", self._fco_arc_angle), dtype=np.float64)
-            spd_lim = 0.62
+            spd_lim = 0.50
             if abs(fco_angle_rad - end_ang) < math.radians(1.5):
                 self.hooked = False
                 self.stage = "retract"
@@ -231,7 +242,7 @@ class AutonomousTaskPlanner:
             spd_lim = 0.0
 
         err = wp - tip_pos
-        v_ai = 4.2 * err
+        v_ai = MATCHED_TRACKING_GAIN_P * err
         n = float(np.linalg.norm(v_ai))
         if n > spd_lim and n > 1e-9:
             v_ai *= spd_lim / n
@@ -240,57 +251,87 @@ class AutonomousTaskPlanner:
 
 
 class NoisyHumanOperator:
-    """Remote lineman operator model (observes DELAYED telemetry over 5G/4G + hand tremor)."""
+    """Simulated remote operator observing delayed video/telemetry with human reaction time & tremor."""
 
     def __init__(
         self,
-        gain_p: float = 2.6,
+        gain_p: float = MATCHED_TRACKING_GAIN_P,
         tremor_std_m_s: float = 0.035,
         bias_drift_m_s: float = 0.02,
+        reaction_time_s: float = 0.20,
+        motor_tau_s: float = 0.06,
         seed: int = 123,
     ) -> None:
         self.gain_p = gain_p
         self.tremor_std = tremor_std_m_s
         self.bias_drift = bias_drift_m_s
+        self.reaction_time_s = max(0.0, float(reaction_time_s))
+        self.motor_tau_s = max(0.0, float(motor_tau_s))
         self.rng = np.random.default_rng(seed)
         self._bias = np.zeros(3, dtype=np.float64)
+        self._rx_buf: Deque[Tuple[float, TaskTelemetry]] = deque()
+        self._perceived: Optional[TaskTelemetry] = None
+        self._v_filt = np.zeros(3, dtype=np.float64)
 
     def reset(self) -> None:
         self._bias = self.rng.normal(0.0, self.bias_drift, size=3)
+        self._rx_buf.clear()
+        self._perceived = None
+        self._v_filt = np.zeros(3, dtype=np.float64)
 
     def compute_command(
         self,
         delayed_tel: Optional[TaskTelemetry],
         now_s: float,
         inject_slip_vec: Optional[np.ndarray] = None,
+        dt: float = 0.01,
     ) -> HumanCommand:
-        if delayed_tel is None:
-            return HumanCommand(time_s=now_s, v_human=np.zeros(3))
-        err = delayed_tel.target_waypoint - delayed_tel.tip_pos
+        if delayed_tel is not None:
+            if not self._rx_buf or self._rx_buf[-1][1].time_s != delayed_tel.time_s:
+                self._rx_buf.append((now_s + self.reaction_time_s, delayed_tel))
+        while self._rx_buf and self._rx_buf[0][0] <= now_s + 1e-9:
+            _, self._perceived = self._rx_buf.popleft()
+        if self._perceived is None:
+            # No visual frame has finished passing human reaction delay yet -> wait safely
+            return HumanCommand(time_s=now_s, v_human=np.zeros(3, dtype=np.float64))
+
+        err = self._perceived.target_waypoint - self._perceived.tip_pos
         tremor = self.rng.normal(0.0, self.tremor_std, size=3)
-        # Operator applies slight damping when entering precision stage
-        v = self.gain_p * err + tremor + self._bias
+        v_raw = self.gain_p * err + tremor + self._bias
         if inject_slip_vec is not None:
-            v = v + inject_slip_vec
+            v_raw = v_raw + inject_slip_vec
+        if self.motor_tau_s > 1e-4:
+            alpha = min(1.0, dt / self.motor_tau_s)
+            self._v_filt = self._v_filt + alpha * (v_raw - self._v_filt)
+            v = self._v_filt.copy()
+        else:
+            v = v_raw
         n = float(np.linalg.norm(v))
         if n > 0.65:
             v *= 0.65 / n
-        torque_rate = 16.0 if delayed_tel.stage == "torque" else 0.0
+        torque_rate = MATCHED_TORQUE_RATE_NM_S if self._perceived.stage == "torque" else 0.0
         return HumanCommand(time_s=now_s, v_human=v, torque_cmd_rate=torque_rate)
 
 
 class SharedAutonomyController:
-    """Blends remote operator command (over 5G) + local AI (FSM/RL residual) + CBF shield."""
+    """Blends remote operator command + local rule-based FSM assist + outer-shell CBF safety shield.
+
+    Note: The active local assist is a deterministic rule-based FSM with matched proportional gain
+    (no learned PPO policy is loaded). When remote link latency rises, translational speed is derated
+    to keep unobserved blind travel bounded; when the link or video watchdog trips, motion halts (0 m/s).
+    """
 
     def __init__(
         self,
         task: TaskType,
         mode: ControlMode,
         shield: ElectricalCBFSafetyShield,
+        blind_travel_budget_m: float = BLIND_TRAVEL_BUDGET_M,
     ) -> None:
         self.task = task
         self.mode = mode
         self.shield = shield
+        self.blind_travel_budget_m = float(blind_travel_budget_m)
         self.planner = AutonomousTaskPlanner(task)
         self._last_min_h = 0.5
 
@@ -304,29 +345,21 @@ class SharedAutonomyController:
         v_ai: np.ndarray,
         prec_dist_m: float,
         min_barrier_h: float,
-        link: LinkMetrics,
     ) -> float:
         if self.mode == ControlMode.TELEOP_ONLY:
             return 0.0
         if self.mode == ControlMode.AUTONOMOUS_ONLY:
             return 1.0
 
-        # 1. Increase beta in precision zone (< 0.25 m) when operator aligns with AI
+        # Driven strictly by precision-zone alignment and CBF proximity — NOT by network latency
+        # (so degraded networks never receive extra autonomous authority to bypass latency limits).
         nh = float(np.linalg.norm(v_human))
         na = float(np.linalg.norm(v_ai))
         align = float(np.dot(v_human, v_ai) / (nh * na + 1e-6)) if (nh > 1e-3 and na > 1e-3) else 0.5
-        prox = float(np.clip(1.0 - prec_dist_m / 0.30, 0.0, 1.0))
-        b_intent = 0.20 + 0.50 * prox * float(np.clip(0.5 + 0.5 * align, 0.2, 1.0))
-
-        # 2. Increase beta on high 5G/4G latency or packet loss (graceful degradation)
-        b_net = float(np.clip((link.rtt_ms - 15.0) / 110.0, 0.0, 0.45))
-        if link.watchdog_active:
-            return 0.92
-
-        # 3. Increase beta when approaching CBF electrical safety boundary (< 0.20 m)
-        b_safe = float(np.clip((0.20 - min_barrier_h) / 0.20, 0.0, 0.35))
-
-        return float(np.clip(max(b_intent, b_intent * 0.5 + b_net + b_safe), 0.15, 0.92))
+        prox = float(np.clip(1.0 - prec_dist_m / 0.25, 0.0, 1.0))
+        b_intent = 0.15 + 0.40 * prox * float(np.clip(0.5 + 0.5 * align, 0.2, 1.0))
+        b_safe = float(np.clip((0.18 - min_barrier_h) / 0.18, 0.0, 0.20))
+        return float(np.clip(b_intent + b_safe, 0.15, 0.70))
 
     def step(
         self,
@@ -343,6 +376,7 @@ class SharedAutonomyController:
         watchdog_active: bool,
         dt: float,
         rl_residual_v: Optional[np.ndarray] = None,
+        metallic_capsules: Optional[Sequence[Tuple[str, np.ndarray, np.ndarray, float]]] = None,
     ) -> Tuple[SharedAutonomyOutput, np.ndarray]:
         v_ai, wp, ax_cmd, tq_ai, prec_dist, spd_lim = self.planner.compute(
             tip_pos, clamp_torque_nm, fco_angle_rad, dt
@@ -350,17 +384,47 @@ class SharedAutonomyController:
         if rl_residual_v is not None:
             v_ai = v_ai + rl_residual_v
 
-        if human_cmd is None or watchdog_active or human_cmd.override_stop:
-            v_h = np.zeros(3, dtype=np.float64)
-            tq_h = 0.0
-        else:
-            v_h = human_cmd.v_human
-            tq_h = human_cmd.torque_cmd_rate
+        is_remote = self.mode != ControlMode.AUTONOMOUS_ONLY
+        link_lost = bool(watchdog_active or link_metrics.watchdog_active)
+        waiting_first_cmd = is_remote and (human_cmd is None)
+        operator_stop = is_remote and (human_cmd is not None and human_cmd.override_stop)
 
-        # Use cached min_barrier_h from previous step (avoids calling shield twice per step)
-        beta = self._compute_beta(v_h, v_ai, prec_dist, self._last_min_h, link_metrics)
-        v_blend = (1.0 - beta) * v_h + beta * v_ai
-        tq_rate = (1.0 - beta) * tq_h + beta * tq_ai
+        if is_remote and (link_lost or waiting_first_cmd or operator_stop):
+            # Fail-safe hold: stop all motion & torquing on signal/video loss (never keep running blindly!)
+            v_h = np.zeros(3, dtype=np.float64)
+            v_blend = np.zeros(3, dtype=np.float64)
+            tq_rate = 0.0
+            beta = 0.0
+            eff_spd_lim = 0.0
+            speed_cap_ratio = 0.0
+            watchdog_hold = link_lost or operator_stop
+        else:
+            if human_cmd is None:
+                v_h = np.zeros(3, dtype=np.float64)
+                tq_h = 0.0
+            else:
+                v_h = human_cmd.v_human
+                tq_h = human_cmd.torque_cmd_rate
+            beta = self._compute_beta(v_h, v_ai, prec_dist, self._last_min_h)
+            v_blend = (1.0 - beta) * v_h + beta * v_ai
+            tq_rate = (1.0 - beta) * tq_h + beta * tq_ai
+            watchdog_hold = False
+
+            # Latency-based speed derating for remote modes: keep blind travel v * loop_delay <= budget
+            if is_remote and self.blind_travel_budget_m > 0.0:
+                loop_delay_s = max(0.0, float(link_metrics.effective_loop_delay_ms)) * 1e-3
+                if loop_delay_s > 1e-3:
+                    v_net_cap = max(0.04, self.blind_travel_budget_m / loop_delay_s)
+                    eff_spd_lim = min(spd_lim, v_net_cap)
+                else:
+                    eff_spd_lim = spd_lim
+            else:
+                eff_spd_lim = spd_lim
+            speed_cap_ratio = (eff_spd_lim / spd_lim) if spd_lim > 1e-6 else 1.0
+            if self.shield.enabled:
+                vn = float(np.linalg.norm(v_blend))
+                if vn > eff_spd_lim and vn > 1e-9:
+                    v_blend = v_blend * (eff_spd_lim / vn)
 
         shield_out = self.shield.filter_velocity(
             v_blend,
@@ -371,20 +435,23 @@ class SharedAutonomyController:
             e_wrist_kv_m,
             e_wrist_grad,
             circuit_state,
-            speed_limit_override=spd_lim,
+            speed_limit_override=eff_spd_lim,
+            metallic_capsules=metallic_capsules,
         )
         self._last_min_h = shield_out.min_barrier_h
         out = SharedAutonomyOutput(
-            v_cmd=shield_out.v_safe,
+            v_cmd=np.zeros(3, dtype=np.float64) if watchdog_hold else shield_out.v_safe,
             axis_cmd=ax_cmd,
             v_human=v_h,
             v_ai=v_ai,
             beta=beta,
-            torque_cmd_rate=0.0 if shield_out.estop else tq_rate,
+            torque_cmd_rate=0.0 if (shield_out.estop or watchdog_hold) else tq_rate,
             fco_hooked=self.planner.hooked,
             stage=self.planner.stage,
             done=self.planner.done,
             shield=shield_out,
+            watchdog_hold=watchdog_hold,
+            speed_cap_ratio=speed_cap_ratio,
         )
         return out, wp
 

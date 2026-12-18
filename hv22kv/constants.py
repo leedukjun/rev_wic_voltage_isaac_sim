@@ -1,8 +1,11 @@
 """1:1 physical parameters for the 22 kV medium-voltage grid in Vietnam, UR10e robot, and 5G network.
 
 References:
-- QCVN 01:2020/BCT (National Technical Regulation on Electrical Safety): MAD = 0.70 m (>15..35 kV).
-- IEEE Std 516-2021 & IEC 61472:2013 (Live working - Minimum approach distances).
+- QCVN 25:2025/BCT (Thông tư 41/2025/TT-BCT, effective 08/08/2025, replacing QCVN 01:2020/BCT):
+  * Table 1.1 (no temporary barrier): >1..15 kV = 0.70 m; >15..35 kV (22 kV) = 1.00 m.
+  * Table 1.2 (with temporary barrier): >15..35 kV (22 kV) = 0.60 m.
+  * Table 1.3 (live working >1 kV, min clearance to surrounding uninsulated live parts): >1..35 kV = 0.60 m.
+- IEEE Std 516-2021 & IEC 61472:2013 (Live working - Minimum approach distances, ~0.65 m at 22 kV).
 - IEC 60855-1 (Insulating foam-filled tubes and solid rods for live working).
 - IEC 60282-2 (High-voltage expulsion fuse cutouts - FCO 24 kV).
 - Universal Robots UR10e official datasheet (DH parameters, torque/velocity limits).
@@ -34,6 +37,8 @@ def _find_project_root() -> str:
 PROJECT_ROOT = _find_project_root()
 ASSETS_USD_DIR = os.path.join(PROJECT_ROOT, "assets", "usd")
 ASSETS_TEX_DIR = os.path.join(PROJECT_ROOT, "assets", "textures")
+ASSETS_CAD_DIR = os.path.join(PROJECT_ROOT, "assets", "cad")
+ASSETS_CC0_DIR = os.path.join(PROJECT_ROOT, "assets", "cc0_models")
 ASSETS_OBJ_DIR = os.path.join(PROJECT_ROOT, "assets", "obj")
 DATA_DIR = os.path.join(PROJECT_ROOT, "data")
 ELMER_DIR = os.path.join(DATA_DIR, "elmer")
@@ -97,10 +102,20 @@ FCO_LOAD_PF = 0.92
 # ---------------------------------------------------------------------------
 # 2. Electrical safety standards & ambient air properties
 # ---------------------------------------------------------------------------
-MAD_QCVN_22KV_M = 0.70          # QCVN 01:2020/BCT: >15 kV .. <=35 kV (metallic parts)
-MAD_IEEE516_22KV_M = 0.65       # IEEE 516 phase-to-ground (T = 3.0)
-MAD_PHASE_TO_PHASE_M = 0.70     # phase-to-phase minimum approach distance
-MAD_INSULATED_TIP_OTHER_M = 0.25 # CBF threshold for insulated hot-stick tip relative to non-target phases
+# QCVN 25:2025/BCT (22 kV is in >15..35 kV; the old 0.70 m belonged to 1..15 kV!):
+# - Live-working threshold (Table 1.3, using specialized insulating tools): 0.60 m
+#   (requires formal sign-off by a licensed electrical safety engineer for robotic live-line work).
+# - No-barrier threshold (Table 1.1): 1.00 m (reported alongside in benchmarks; not met by a 0.82 m stick).
+MAD_QCVN_LIVE_22KV_M = 0.60       # QCVN 25:2025/BCT Table 1.3 (>1..35 kV live working, outer metallic shell)
+MAD_QCVN_NO_BARRIER_22KV_M = 1.00 # QCVN 25:2025/BCT Table 1.1 (>15..35 kV, no temporary barrier)
+MAD_QCVN_22KV_M = MAD_QCVN_LIVE_22KV_M  # Active enforcement threshold (outer metallic shell to live/ground)
+MAD_IEEE516_22KV_M = 0.65         # IEEE 516 phase-to-ground (T = 3.0)
+MAD_PHASE_TO_PHASE_M = 0.60       # phase-to-phase minimum approach distance (Table 1.3)
+MAD_INSULATED_TIP_OTHER_M = 0.25  # CBF threshold for insulated hot-stick tip relative to non-target phases
+UR10E_WRIST_SHELL_RADIUS_M = 0.058  # Conservative outer housing radius of UR10e wrist_1/2/3 (for GPU CBF)
+# Maximum allowed unobserved ("blind") tip travel during remote network + video loop delay (m).
+# Used to derate teleop/shared speed via v_cap = BLIND_TRAVEL_BUDGET_M / loop_delay_s.
+BLIND_TRAVEL_BUDGET_M = 0.025
 FLASHOVER_HARD_GAP_M = 0.025    # forced breakdown gap (~18 kV peak + overvoltage + humidity)
 AIR_BREAKDOWN_STP_KV_M = 3000.0 # 30 kV/cm = 3000 kV/m (peak, dry air at STP)
 AIR_TEMP_C = 32.0               # outdoor ambient temperature in Vietnam (C)
@@ -182,13 +197,15 @@ CLAMP_MASS_KG = 0.65
 CLAMP_TORQUE_NOMINAL_NM = 25.0  # nominal tightening torque for 22 kV hot-line clamp
 
 # ---------------------------------------------------------------------------
-# 4. UR10e robot + 0.75 m FRP hot-stick + insulated bucket
+# 4. UR10e robot + 0.82 m FRP hot-stick + insulated bucket
 # ---------------------------------------------------------------------------
-ROBOT_BASE_POS = (1.60, 1.65, 9.00)  # mounted on a pedestal at the front corner of the insulated bucket (arm clearance)
+# Positioned so the UR10e wrist stays in its 0.58-0.98 m natural band across all clamp & FCO waypoints
+# (prevents elbow-down jackknifing into the pedestal, base_link, or shoulder_link).
+ROBOT_BASE_POS = (1.80, 1.92, 8.75)
 ROBOT_BASE_QUAT_XYZW = (0.0, 0.0, 0.0, 1.0)  # Isaac Lab v3.0.0 GA convention
-BUCKET_FLOOR_Z = 7.55
-BUCKET_SIZE_XYZ = (1.05, 0.90, 0.72)  # bucket rim top 8.27 m < lowest wrist height 8.45 m
-BUCKET_CENTER_XY = (1.72, 1.75)
+BUCKET_FLOOR_Z = 7.35
+BUCKET_SIZE_XYZ = (1.05, 0.90, 0.72)  # bucket rim top 8.07 m (rolled lip ~8.11 m) < lowest wrist ~8.40 m
+BUCKET_CENTER_XY = (1.94, 2.04)
 
 TOOL_LENGTH_M = 0.82            # FRP hot-stick (IEC 60855-1), ensuring tool0 >= 0.79 m (> 0.70 m MAD)
 TOOL_RADIUS_M = 0.018
@@ -215,13 +232,13 @@ UR10E_JOINT_LIMITS_RAD = tuple((-2.0 * math.pi, 2.0 * math.pi) for _ in range(6)
 UR10E_MAX_REACH_M = 1.30
 UR10E_SAFE_WRIST_REACH_M = 1.18
 
-# Safe home posture (elbow-out branch toward +X/+Y, keeping all joints >= 0.795 m)
+# Safe elbow-up home posture (upper arm above horizontal, elbow/forearm clear of pedestal & bucket)
 UR10E_HOME_Q = (
-    math.radians(45.0),
+    math.radians(-135.0),
     math.radians(-110.0),
+    math.radians(-105.0),
     math.radians(-95.0),
-    math.radians(-65.0),
-    math.radians(90.0),
+    math.radians(-85.0),
     math.radians(0.0),
 )
 

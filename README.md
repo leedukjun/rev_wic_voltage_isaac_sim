@@ -1,51 +1,42 @@
 # HV22kV Robot Sim — Đồng mô phỏng 1:1 robot sửa chữa điện nóng 22 kV
 
-Hệ thống đồng mô phỏng **4 lớp tỉ lệ 1:1** cho lưới phân phối trung thế **22 kV EVN / QCVN 01:2020/BCT**:
+Dự án đồng mô phỏng **tỉ lệ 1:1** (Python CPU cho tính toán vòng kín + **Isaac Sim 6.2 / Isaac Lab v3.0.0 GA** để phát lại quỹ đạo 3D và render video RTX Path Tracing) cho lưới phân phối **22 kV EVN**, đối chiếu theo **QCVN 25:2025/BCT** (Thông tư 41/2025/TT-BCT, hiệu lực 08/08/2025, thay thế QCVN 01:2020/BCT).
 
-1. **Cơ học & Robot 3D (Isaac Sim / Isaac Lab v3.0.0 GA):** Tay máy **UR10e** + **sào cách điện FRP 0.82 m** (IEC 60855-1, có vạch đỏ đánh dấu 0.70 m) đặt trên trụ nâng xe gầu cách điện, thực hiện đủ **3 thao tác**:
-   * `clamp_install`: Lắp & siết kẹp rẽ nhánh hotline trên Pha C (`25 N·m`).
-   * `fco_open`: Ngắt cầu chì tự rơi FCO 24 kV Pha C (`15° → 135°`).
-   * `fco_close`: Đóng cầu chì tự rơi FCO 24 kV Pha C (`135° → 15°`).
-2. **Điện trường cao thế 3D:** Phương pháp mô phỏng điện tích **CSM 3D** (3 dây ACSR-120/19 + ảnh gương mặt đất + cột/xà nối đất, sai số biên 1.2%) + bộ nội suy GPU PyTorch (`FieldMap3D`), kèm dự án **Gmsh + Elmer FEM** (`data/elmer/`).
-3. **Mạch lưới 3 pha 22 kV:** Nguồn 110/22 kV (`500 MVA`), đường dây `4.5 km`, tải trục `~180 A/pha`, điện trở tiếp xúc kẹp, hồ quang đóng/cắt & chảy dây chì FCO, ngắn mạch 1LG/LL/LLL, rơ-le IEC `50/51`, dòng rò cần gầu FRP (`µA`), kèm mô hình **OpenModelica FMU** (`data/modelica/HV22kVFeeder.mo`).
-4. **Mạng 5G NR / 4G LTE & Shared Autonomy:** Kênh hai chiều (Gilbert-Elliott fading, HARQ, nhiễu EMI suy giảm SNR theo $E_{\max}$, watchdog), cầu nối **NVIDIA Sionna**, bộ điều khiển **Shared Autonomy** thích nghi $\beta \in [0.15, 0.92]$ và **hàng rao an toàn điện CBF**.
+## Trạng thái thực tế của các thành phần
 
-Xem tài liệu chi tiết:
+* **Đang chạy thật trong toàn bộ số liệu benchmark:**
+  * **Tay máy UR10e + sào cách điện FRP 0.82 m** (IEC 60855-1) đặt trên gầu cách điện (`ROBOT_BASE_POS = (1.80, 1.92, 8.75) m`), kèm kiểm tra tự va chạm capsule 3D + gầu/trụ đỡ và chọn nhánh IK khuỷu hướng lên.
+  * **3 thao tác:** `clamp_install` (lắp & siết kẹp hotline Pha C `25 N·m`), `fco_open` (`15° → 135°`), `fco_close` (`135° → 15°`).
+  * **Điều khiển chia sẻ quyền dựa trên luật (`FSM` + `CBF`):** Bộ hỗ trợ cục bộ là máy trạng thái hữu hạn (FSM) khớp hệ số phản ứng `K = 2.6` và tốc độ siết `16 N·m/s` với mô hình người lái có thời gian phản xạ `200 ms` (**không** phải AI học sâu). Tốc độ bị giới hạn theo độ trễ mạng/video ($v_{\text{cap}} = 25\text{ mm} / L_{\text{loop}}$) và **dừng hẳn (`0 m/s`)** khi mất sóng/video.
+  * **An toàn điện `QCVN 25:2025/BCT`:** Đo tới **vỏ kim loại ngoài** (capsule 3D) thay vì tâm khớp; ngưỡng kích hoạt CBF là **`0.60 m`** (Bảng 1.3 — làm việc có điện, *cần kỹ sư an toàn điện xác nhận*), đồng thời báo cáo song song với mốc **`1.00 m`** (Bảng 1.1 — không rào chắn). Mọi lượt vi phạm đều bị tính là **thất bại**.
+  * **Điện trường & mạch điện:** CSM 3D (`data/field_map_22kv.npz`), mạch phasor/sequence 3 pha 22 kV + hồ quang năng lượng Ralph Lee + rơ-le 50/51 + dòng rò cần gầu FRP.
+  * **Kênh mạng:** Gilbert-Elliott fading + HARQ + hàng đợi FIFO uplink dùng chung cho telemetry `256 B` và video `30 fps` (~`12 Mbps`, codec `25 ms`). So sánh chính là **5G công cộng (`5g_embb_rural`) vs 4G LTE (`4g_lte`)**; `5g_urllc` (5G riêng) và `ideal` chỉ là mốc tham chiếu trần.
+* **Chỉ phát lại 3D (replay):** **NVIDIA Isaac Sim 6.2 / Isaac Lab v3.0.0 GA** phát lại quỹ đạo 6 khớp do Python tính qua PhysX PD + velocity feedforward và render 4 góc camera RTX Path Tracing (`1920×1200`).
+* **Chưa dùng trong kết quả (khung mở rộng / tùy chọn):**
+  * **PPO (`rsl-rl v5`):** Đạt 0% thành công sau 200 vòng thử nghiệm và **không được nạp** vào robot.
+  * **NVIDIA Sionna:** Mặc định dùng đường cong xấp xỉ giải tích `analytical_ldpc_fallback` (chỉ chạy Sionna GPU nếu truyền `--with-sionna`).
+  * **Gmsh + Elmer FEM:** Mới xuất file cấu hình trong `data/elmer/`, chưa chạy `ElmerSolver`.
+  * **OpenModelica FMU:** Mới xuất `data/modelica/HV22kVFeeder.mo`, chưa biên dịch/ghép FMU.
+
+Xem thêm:
 * Đặc tả thông số 1:1: [docs/SPEC_22KV.md](docs/SPEC_22KV.md)
 * Báo cáo phân tích kỹ thuật (tự sinh từ số liệu thật): [docs/ANALYSIS_REPORT.md](docs/ANALYSIS_REPORT.md)
-
----
 
 ## 1. Chạy trên máy local (CPU, 0 đồng)
 
 ```bash
 cd /home/leedukjun/Desktop/hv22kv_robot_sim
-python3 scripts/generate_assets.py      # Generate 6 1:1 USD files (assets/usd/*.usda)
-python3 scripts/export_modelica.py      # Export OpenModelica model (.mo / .mos)
-python3 scripts/run_sionna_5g.py        # Generate 5G SNR->BLER lookup table
-python3 scripts/build_field_map.py      # Solve 3D CSM E-field + export Elmer FEM + plot contours
-python3 scripts/run_benchmark_local.py  # Run 36 main scenarios + 4 stress tests + export CSV/JSON/PNG
-python3 scripts/generate_report.py      # Regenerate docs/ANALYSIS_REPORT.md
+python3 scripts/generate_assets.py      # Xuất USD (.usda) & texture procedural
+python3 scripts/run_benchmark_local.py  # 36 lượt chuẩn + 6 stress test + 720 lượt (30 seed) + 72 lượt trượt ngẫu nhiên
+python3 scripts/generate_report.py      # Sinh lại docs/ANALYSIS_REPORT.md
 python3 -m unittest discover -s tests -v
 ```
 
-## 2. Chạy toàn bộ vòng kín 1 lệnh trên NVIDIA Brev (không cần nhập thêm gì)
-
-Chỉ cần đăng nhập `brev login` **1 lần duy nhất** trước (do xác thực OAuth qua trình duyệt), sau đó chạy:
+## 2. Quay 4 video trên NVIDIA Brev (tự tạo → render → tải → tự xóa)
 
 ```bash
 brev login
-cd /home/leedukjun/Desktop/hv22kv_robot_sim
-
-# Single-command closed-loop run: create L40S -> install Isaac Sim/Lab + Elmer FEM -> record 4 HUD MP4 videos
-# -> train PPO (200 iters) -> pull outputs & logs -> DELETE instance immediately -> update benchmark & report!
-bash scripts/brev/run_all_and_delete.sh
+systemd-inhibit --what=sleep bash /home/leedukjun/Desktop/hv22kv_robot_sim/scripts/brev/run_all_and_delete.sh --mode demo
 ```
 
-Tùy chọn thêm (nếu muốn):
-* Chỉ quay 4 video, bỏ qua train PPO cho nhanh: `bash scripts/brev/run_all_and_delete.sh --mode demo`
-* Dùng GPU rẻ hơn (vẫn có RT Core): `bash scripts/brev/run_all_and_delete.sh --gpu L4`
-* Bật thêm hiệu chỉnh **NVIDIA Sionna** (cài ở venv riêng, tải thêm ~5 GB): `bash scripts/brev/run_all_and_delete.sh --with-sionna`
-* Giới hạn thời gian tối đa (mặc định 90 phút, quá giờ tự ngắt & xóa máy): `--timeout-min 60`
-* Kiểm tra GPU/giá trước (**không tạo máy, không tốn tiền**): `bash scripts/brev/run_on_brev.sh --dry-run`
-* Nếu muốn chạy thử từng bước và giữ máy để debug: dùng trực tiếp `scripts/brev/run_on_brev.sh --mode smoke` rồi `--reuse --mode demo --delete-on-success`.
+Nếu `massedcompute_L40S` gặp lỗi tạm, đổi sang `--gpu L40`. Kiểm tra lại `brev ls` sau khi chạy xong.

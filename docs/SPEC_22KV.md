@@ -14,22 +14,23 @@
 - **Hệ tọa độ:** Gốc $(0,0,0)$ tại chân cột; $+X$ dọc đường dây hướng về xe gầu; $+Y$ dọc xà ngang; $+Z$ hướng lên.
 - **Thân cột:** Cao nổi $10.20\text{ m}$ (chôn sâu $1.80\text{ m}$), bán kính đáy $0.175\text{ m}$, đỉnh $0.095\text{ m}$.
 - **Xà đỡ sứ chính:** Thép góc `L75x75x8`, dài $2.40\text{ m}$, tại $x = 0.14\text{ m}, z = 9.80\text{ m}$.
-- **3 dây pha (bố trí tam giác cân, $d_{AB} = d_{BC} = 1.17\text{ m}$):**
-  - Pha A (vàng): $y = -1.10\text{ m}, z = 10.10\text{ m}$.
-  - Pha B (xanh lục, sứ đỉnh): $y = 0.00\text{ m}, z = 10.50\text{ m}$.
-  - Pha C (đỏ, pha thao tác): $y = +1.10\text{ m}, z = 10.10\text{ m}$.
+- **3 dây pha (tam giác cân, $d_{AB} = d_{BC} = 1.17\text{ m}$):** Pha A $(-1.10, 10.10)$, Pha B $(0.00, 10.50)$, Pha C $(+1.10, 10.10)\text{ m}$.
 - **Xà FCO:** Dài $2.20\text{ m}$, tại $x = 0.16\text{ m}, z = 8.95\text{ m}$.
 - **3 cầu chì tự rơi FCO 24 kV:** Tại $y \in \{-0.85, 0.00, +0.85\}\text{ m}$, bản lề đáy $(0.48, y, 8.85)\text{ m}$, ống chì dài $0.38\text{ m}$, góc đóng $15^\circ$, góc mở $135^\circ$.
 
 ## 3. Robot UR10e & dụng cụ cách điện
 - **Cánh tay:** Universal Robots **UR10e** (tầm với $1.30\text{ m}$, tải $12.5\text{ kg}$, mô-men khớp $[330, 330, 150, 56, 56, 56]\text{ N}\cdot\text{m}$).
-- **Vị trí đế robot trên gầu cách điện:** $(1.60, 1.65, 9.00)\text{ m}$.
-- **Sào thao tác cách điện FRP (IEC 60855-1):** Dài **$0.82\text{ m}$**, nặng $1.65\text{ kg}$ — đảm bảo cổ tay kim loại (`tool0`) luôn cách pha mang điện (gồm cả dây lánh FCO) $\ge 0.795\text{ m} > 0.70\text{ m}$ (**QCVN 01:2020/BCT**) ngay cả khi đầu công tác chạm trực tiếp vào pha C.
-- **Tác vụ 1 — Lắp/tháo kẹp hotline:** Điểm kẹp $(1.30, 1.10, 10.10)\text{ m}$, mô-men siết chuẩn $25\text{ N}\cdot\text{m}$.
-- **Tác vụ 2 — Đóng/ngắt FCO Pha C:** Vòng kéo đóng $(0.578, 0.850, 9.217)\text{ m} \leftrightarrow$ mở $(0.749, 0.850, 8.581)\text{ m}$.
+- **Vị trí đế robot & gầu cách điện:** Đế `(1.80, 1.92, 8.75) m`, tâm gầu `(1.94, 2.04) m`, sàn gầu `7.35 m`, kích thước `(1.05, 0.90, 0.72) m` (đỉnh vành `8.07 m`).
+- **Sào thao tác cách điện FRP (IEC 60855-1):** Dài **`0.82 m`**, nặng `1.65 kg`. Khi đo tới **vỏ kim loại ngoài** của UR10e, khoảng cách tối thiểu tới Pha C và chốt FCO đạt `~0.73–0.76 m` (đạt ngưỡng `0.60 m` Bảng 1.3; chưa đạt `1.00 m` Bảng 1.1).
+- **Tác vụ 1 — Lắp/siết kẹp hotline:** Điểm kẹp `(1.30, 1.10, 10.10) m`, mô-men siết chuẩn `25 N·m`.
+- **Tác vụ 2 — Đóng/ngắt FCO Pha C:** Vòng kéo đóng `(0.578, 0.850, 9.217) m` $\leftrightarrow$ mở `(0.749, 0.850, 8.581) m`.
 
-## 4. Tiêu chuẩn an toàn điện & 5G
-- **MAD (QCVN 01:2020/BCT, 22 kV):** $0.70\text{ m}$ cho mọi bộ phận kim loại trên cánh tay UR10e.
-- **Dòng rò cần gầu FRP (ANSI A92.2 / IEEE 516):** Cảnh báo $50\ \mu\text{A}$, dừng khẩn cấp $100\ \mu\text{A}$.
-- **Điện trường đánh thủng không khí:** $3000\text{ kV/m}$ (đỉnh, STP), hiệu chỉnh theo định luật Peek (nhiệt độ $32^\circ\text{C}$, áp suất $101\text{ kPa}$, độ ẩm $75\%$).
-- **Mạng 5G NR / 4G LTE:** Hỗ trợ 4 cấu hình (`IDEAL`, `5G_URLLC`, `5G_EMBB_RURAL`, `4G_LTE`) với nhiễu EMI suy giảm SNR phụ thuộc trực tiếp vào điện trường $E_{\max}$ gần dây dẫn.
+## 4. Tiêu chuẩn an toàn điện & kênh mạng
+- **Quy chuẩn:** **QCVN 25:2025/BCT** (Thông tư 41/2025/TT-BCT, hiệu lực 08/08/2025, thay thế QCVN 01:2020/BCT), cấp 22 kV (nhóm `>15–35 kV`):
+  - **Bảng 1.1 (không rào chắn tạm thời):** `1.00 m`.
+  - **Bảng 1.2 (có rào chắn tạm thời):** `0.60 m`.
+  - **Bảng 1.3 (làm việc có điện `>1–35 kV`, khoảng cách tới phần có điện xung quanh chưa bọc cách điện):** **`0.60 m`** *(ngưỡng chính trong code; cần kỹ sư an toàn điện xác nhận)*.
+  - *Lưu ý:* Đo tới **vỏ kim loại ngoài** của từng khâu (capsule 3D), không đo tâm khớp. Mọi lượt vi phạm `< 0.60 m` được tính là thất bại.
+- **Dòng rò cần gầu FRP (ANSI A92.2 / IEEE 516):** Cảnh báo `50 µA`, dừng khẩn cấp `100 µA`.
+- **Điện trường đánh thủng không khí:** `3000 kV/m` (đỉnh, STP), hiệu chỉnh theo định luật Peek (`32 °C`, `101 kPa`, `75% RH`).
+- **Mạng 5G NR / 4G LTE:** Cấu hình so sánh chính là **`5g_embb_rural` (5G công cộng)** vs **`4g_lte`**; `5g_urllc` (5G riêng) và `ideal` là mốc tham chiếu trần. Kênh mô phỏng Gilbert-Elliott fading + HARQ + hàng đợi FIFO uplink dùng chung cho telemetry `256 B` và video `30 fps` (~`12 Mbps`, codec `25 ms`), tốc độ giảm theo $v_{\text{cap}} = 25\text{ mm} / L_{\text{loop}}$, và dừng hẳn `0 m/s` khi mất sóng/video.

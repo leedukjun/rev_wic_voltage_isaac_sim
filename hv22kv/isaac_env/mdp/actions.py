@@ -25,6 +25,7 @@ from hv22kv.constants import (
     TOOL_LENGTH_M,
     UR10E_JOINT_NAMES,
     UR10E_SAFE_WRIST_REACH_M,
+    UR10E_WRIST_SHELL_RADIUS_M,
 )
 from hv22kv.control.kinematics import axis_to_quat_xyzw
 from hv22kv.isaac_env.compat import set_joint_pos_target, to_torch
@@ -130,17 +131,18 @@ class HV22kVSharedAutonomyAction(ActionTerm):
         self._processed[:, 3] = torch.clamp(delayed[:, 3], -1.0, 1.0)
 
     def _cbf_project_gpu(self, v_cmd: torch.Tensor, wrist_e: torch.Tensor) -> torch.Tensor:
-        """GPU-vectorized CBF barrier: keep UR10e wrist >= MAD (0.70 m) from 3 phases & crossarms."""
+        """GPU-vectorized CBF barrier: keep UR10e wrist outer shell >= MAD (QCVN 25:2025/BCT Table 1.3)."""
         if not self.cfg.enable_cbf:
             return v_cmd
         v = v_cmd.clone()
         alpha = self.cfg.cbf_alpha
+        mad_center = MAD_QCVN_22KV_M + UR10E_WRIST_SHELL_RADIUS_M
         # 1. 3 phase conductors (infinite along X)
         for p_idx in range(3):
             diff_yz = wrist_e[:, 1:3] - self._phase_yz[p_idx].unsqueeze(0)
             dist = torch.linalg.norm(diff_yz, dim=-1, keepdim=True).clamp(min=1e-4)
             n_yz = diff_yz / dist
-            h = dist - MAD_QCVN_22KV_M
+            h = dist - mad_center
             vn = torch.sum(n_yz * v[:, 1:3], dim=-1, keepdim=True)
             viol = (-alpha * h) - vn
             push = torch.clamp(viol, min=0.0) * (h < 0.35).float()
@@ -149,13 +151,13 @@ class HV22kVSharedAutonomyAction(ActionTerm):
         df = wrist_e - self._fco_top_c.unsqueeze(0)
         dist_f = torch.linalg.norm(df, dim=-1, keepdim=True).clamp(min=1e-4)
         nf = df / dist_f
-        hf = dist_f - (MAD_QCVN_22KV_M + 0.025)
+        hf = dist_f - (mad_center + 0.025)
         vnf = torch.sum(nf * v, dim=-1, keepdim=True)
         v = v + torch.clamp((-alpha * hf) - vnf, min=0.0) * (hf < 0.35).float() * nf
         # 3. Grounded main crossarm & FCO crossarm
         x_arm = max(MAIN_XARM_X, FCO_XARM_X)
         dx = (wrist_e[:, 0] - x_arm).clamp(min=1e-4)
-        h_x = (dx - MAD_QCVN_22KV_M).unsqueeze(-1)
+        h_x = (dx - mad_center).unsqueeze(-1)
         viol_x = (-alpha * h_x) - v[:, 0:1]
         v[:, 0:1] = v[:, 0:1] + torch.clamp(viol_x, min=0.0) * (h_x < 0.35).float()
         return v

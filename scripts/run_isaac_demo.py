@@ -37,8 +37,6 @@ from hv22kv.constants import (
     FIELD_MAP_PATH,
     OUTPUTS_DIR,
     SIM_DT,
-    TOOL_AXIS_CLAMP,
-    TOOL_AXIS_FCO,
     TOOL_LENGTH_M,
     UR10E_JOINT_NAMES,
     UR10E_VEL_LIMITS_RAD_S,
@@ -52,14 +50,15 @@ from hv22kv.simulator import EpisodeConfig, run_episode
 def main() -> None:
     parser = argparse.ArgumentParser(description="HV22kV Isaac Sim / Lab v3.0.0 GA Demo + HUD MP4")
     parser.add_argument("--task", choices=["clamp_install", "fco_open", "fco_close"], default="clamp_install")
-    parser.add_argument("--network", choices=["ideal", "5g_urllc", "5g_embb_rural", "4g_lte"], default="5g_urllc")
+    parser.add_argument("--network", choices=["ideal", "5g_urllc", "5g_embb_rural", "4g_lte"], default="5g_embb_rural")
     parser.add_argument("--mode", choices=["teleop_only", "shared_autonomy", "autonomous_only"], default="shared_autonomy")
     parser.add_argument("--inject_slip", action="store_true", help="Inject operator hand slip (0.8..3.0 s) to test CBF.")
     parser.add_argument("--no_shield", action="store_true", help="Disable CBF safety shield (for comparison only).")
     parser.add_argument("--no_hud", action="store_true", help="Disable HUD overlay bar on output video.")
     parser.add_argument("--renderer", choices=["pathtracing", "realtime"], default="pathtracing", help="RTX render mode.")
-    parser.add_argument("--spp", type=int, default=16, help="Samples per pixel when using --renderer pathtracing.")
-    parser.add_argument("--res", choices=["hd", "sd"], default="hd", help="Per-camera resolution: hd (1280x720) or sd (960x540).")
+    parser.add_argument("--spp", type=int, default=24, help="Samples per pixel when using --renderer pathtracing.")
+    parser.add_argument("--layout", choices=["quad", "dual"], default="quad", help="Camera grid: quad (2x2) or dual (2x1).")
+    parser.add_argument("--res", choices=["sd", "hd", "uhd"], default="hd", help="Output tier: hd=1920x1200 quad (4x960x540), uhd=2560x1568 quad.")
     parser.add_argument("--max_steps", type=int, default=0, help="Limit number of steps (0 = full episode; use >0 for smoke test).")
     parser.add_argument("--out_video", type=str, default="")
     add_launcher_args(parser)
@@ -98,13 +97,14 @@ def main() -> None:
     from hv22kv.isaac_env.compat import (
         build_physics_cfg,
         quat_y_rot_xyzw,
+        set_camera_look_at,
         set_joint_pos_target,
         set_joint_vel_target,
         to_torch,
         write_joint_state,
         write_root_pose,
     )
-    from hv22kv.viz.hud import HUDFrameData, render_hud_frame
+    from hv22kv.viz.hud import HUDFrameData, render_hud_frame, render_quad_hud_frame
 
     sim_cfg = SimulationCfg(dt=SIM_DT, render_interval=4, device=args_cli.device, physics=build_physics_cfg("kit"))
     with launch_simulation(sim_cfg, args_cli):
@@ -114,20 +114,29 @@ def main() -> None:
         from isaaclab.scene import InteractiveScene
         from isaaclab.sim import SimulationContext
 
-        from hv22kv.control.kinematics import axis_to_quat_xyzw
+        from hv22kv.control.kinematics import axis_to_quat_xyzw, evaluate_self_and_bucket_clearance, ur10e_fk
         from hv22kv.isaac_env.mdp.actions import _find_wrist_body_idx
         from hv22kv.isaac_env.scene_cfg import HV22kVCameraSceneCfg
 
         sim = SimulationContext(sim_cfg)
         scene_cfg = HV22kVCameraSceneCfg(num_envs=1, env_spacing=14.0)
-        if args_cli.res == "sd":
-            scene_cfg.overview_cam.width, scene_cfg.overview_cam.height = 960, 540
-            scene_cfg.closeup_cam.width, scene_cfg.closeup_cam.height = 960, 540
-            hud_bar_h = 100
+        if args_cli.layout == "quad":
+            if args_cli.res == "sd":
+                cw, ch, hud_bar_h = 640, 360, 96
+            elif args_cli.res == "uhd":
+                cw, ch, hud_bar_h = 1280, 720, 128
+            else:
+                cw, ch, hud_bar_h = 960, 540, 120
         else:
-            scene_cfg.overview_cam.width, scene_cfg.overview_cam.height = 1280, 720
-            scene_cfg.closeup_cam.width, scene_cfg.closeup_cam.height = 1280, 720
-            hud_bar_h = 128
+            if args_cli.res == "sd":
+                cw, ch, hud_bar_h = 960, 540, 100
+            else:
+                cw, ch, hud_bar_h = 1280, 720, 128
+            scene_cfg.wrist_cam = None
+            scene_cfg.ground_cam = None
+        for cam_cfg in (scene_cfg.overview_cam, scene_cfg.closeup_cam, scene_cfg.wrist_cam, scene_cfg.ground_cam):
+            if cam_cfg is not None:
+                cam_cfg.width, cam_cfg.height = cw, ch
         scene = InteractiveScene(scene_cfg)
 
         # Configure RTX Path Tracing (or Real-Time) + ACES filmic tone mapping + bloom.
@@ -140,8 +149,8 @@ def main() -> None:
                 rtx_s.set("/rtx/pathtracing/spp", int(args_cli.spp))
                 rtx_s.set("/rtx/pathtracing/totalSpp", int(args_cli.spp))
                 rtx_s.set("/rtx/pathtracing/optixDenoiser/enabled", True)
-                rtx_s.set("/rtx/pathtracing/maxBounces", 4)
-                rtx_s.set("/rtx/pathtracing/maxSpecularAndTransmissionBounces", 4)
+                rtx_s.set("/rtx/pathtracing/maxBounces", 6)
+                rtx_s.set("/rtx/pathtracing/maxSpecularAndTransmissionBounces", 6)
                 rtx_s.set("/rtx/pathtracing/fireflyFilter/enable", True)
             else:
                 rtx_s.set("/rtx/rendermode", "RayTracedLighting")
@@ -151,7 +160,10 @@ def main() -> None:
             rtx_s.set("/rtx/post/histogram/enabled", False)
             rtx_s.set("/rtx/post/bloom/enabled", True)
             rtx_s.set("/rtx/post/bloom/weight", 0.05)
-            print(f"[IsaacLab] RTX configured: mode={args_cli.renderer}, spp={args_cli.spp}, res={args_cli.res}, ACES+bloom=ON")
+            print(
+                f"[IsaacLab] RTX configured: mode={args_cli.renderer}, spp={args_cli.spp}, "
+                f"layout={args_cli.layout}, cam={cw}x{ch}, ACES+bloom=ON"
+            )
         except Exception as exc:
             print(f"[Warn] Could not apply custom RTX carb.settings: {exc}")
 
@@ -165,16 +177,14 @@ def main() -> None:
         arc_flash = scene["arc_flash"]
         cam_ov = scene["overview_cam"]
         cam_cu = scene["closeup_cam"]
+        cam_wr = scene["wrist_cam"] if args_cli.layout == "quad" else None
+        cam_gn = scene["ground_cam"] if args_cli.layout == "quad" else None
 
         arm_ids, arm_names = robot.find_joints(list(UR10E_JOINT_NAMES), preserve_order=True)
         wrist_idx = _find_wrist_body_idx(robot)
         wrist_name = robot.body_names[wrist_idx] if hasattr(robot, "body_names") else str(wrist_idx)
         print(f"[IsaacLab] Loaded robot joints={arm_names} | wrist_body={wrist_name} (idx={wrist_idx})")
 
-        ax = np.array(TOOL_AXIS_CLAMP if args_cli.task == "clamp_install" else TOOL_AXIS_FCO, dtype=np.float64)
-        ax /= np.linalg.norm(ax)
-        ax_t = torch.tensor(ax, device=sim.device, dtype=torch.float32).unsqueeze(0)
-        tool_quat = torch.tensor(axis_to_quat_xyzw(ax), device=sim.device, dtype=torch.float32).unsqueeze(0)
         id_quat = torch.tensor([[0.0, 0.0, 0.0, 1.0]], device=sim.device, dtype=torch.float32)
         vel_lim = np.array(UR10E_VEL_LIMITS_RAD_S, dtype=np.float64)
 
@@ -183,8 +193,20 @@ def main() -> None:
         if args_cli.max_steps > 0:
             n_steps = min(n_steps, args_cli.max_steps)
 
-        # Replay exact 6-DOF DH joint trajectory (preserves the clearance-verified elbow-out branch).
+        # Replay exact 6-DOF DH joint trajectory (preserves the clearance-verified elbow-up branch).
         q_hist = np.column_stack([h[f"q{j}"][:n_steps] for j in range(6)]).astype(np.float64)
+        # Precompute true FK tool axis & physical self/pedestal/bucket clearances across the trajectory.
+        ax_hist = np.array([ur10e_fk(q_hist[k]).tool_axis_w for k in range(n_steps)], dtype=np.float64)
+        clr_reports = [evaluate_self_and_bucket_clearance(q_hist[k]) for k in range(n_steps)]
+        worst_sc = min(clr_reports, key=lambda r: r.min_clearance_m)
+        max_elbow_deg = max(r.elbow_abs_deg for r in clr_reports)
+        min_elbow_z = min(r.elbow_z_m for r in clr_reports)
+        min_wcam_clr = min(r.wrist_cam_clearance_m for r in clr_reports)
+        print(
+            f"[IsaacLab] Trajectory geometry: min_self_clr={worst_sc.min_clearance_m * 1000:.1f} mm "
+            f"({worst_sc.worst_pair}), max|q2|={max_elbow_deg:.1f} deg, min_elbow_z={min_elbow_z:.2f} m, "
+            f"min_wrist_cam_clr={min_wcam_clr * 1000:.1f} mm"
+        )
         w0_target = np.array([h["wrist_x"][0], h["wrist_y"][0], h["wrist_z"][0]], dtype=np.float64)
 
         # Auto-select base_link yaw offset (0 vs pi) to match UR10e USD ROS REP-199 convention.
@@ -246,9 +268,21 @@ def main() -> None:
 
         def _sync_kinematic_props(idx: int) -> None:
             ee_pos_w = to_torch(robot.data.body_pose_w)[:, wrist_idx, :3]
-            tip_pos_w = ee_pos_w + TOOL_LENGTH_M * ax_t
-            # 1. 0.82 m FRP hotstick attached at UR10e wrist, oriented along `tool_quat`
-            write_root_pose(hotstick, torch.cat([ee_pos_w, tool_quat], dim=-1))
+            ax_cur = ax_hist[idx]
+            ax_cur_t = torch.tensor(ax_cur, device=sim.device, dtype=torch.float32).unsqueeze(0)
+            stick_q = torch.tensor(axis_to_quat_xyzw(ax_cur), device=sim.device, dtype=torch.float32).unsqueeze(0)
+            tip_pos_w = ee_pos_w + TOOL_LENGTH_M * ax_cur_t
+            # 1. 0.82 m FRP hotstick attached at UR10e wrist, aligned with actual FK wrist +Z axis
+            write_root_pose(hotstick, torch.cat([ee_pos_w, stick_q], dim=-1))
+            # 2. Upright dynamic 5G operator POV camera mounted just behind/beside wrist_3_link
+            if cam_wr is not None:
+                w_np = ee_pos_w[0].cpu().numpy().astype(np.float64)
+                t_np = w_np + TOOL_LENGTH_M * ax_cur
+                sv = np.cross(ax_cur, np.array([0.0, 0.0, 1.0], dtype=np.float64))
+                sv /= max(float(np.linalg.norm(sv)), 1e-6)
+                uv = np.cross(sv, ax_cur)
+                cam_off = -0.20 * ax_cur + 0.14 * sv + 0.11 * uv
+                set_camera_look_at(cam_wr, w_np + cam_off, t_np - 0.04 * ax_cur, sim.device)
             # 2. Phase C FCO tube rotates about +Y at bottom hinge
             fco_q = torch.tensor([quat_y_rot_xyzw(math.radians(h["fco_deg"][idx]))], device=sim.device, dtype=torch.float32)
             write_root_pose(fco, torch.cat([fco_hinge, fco_q], dim=-1))
@@ -306,14 +340,28 @@ def main() -> None:
         track_f = open(track_csv, "w", encoding="utf-8")
         track_f.write("step,t,stage,des_wx,des_wy,des_wz,sim_wx,sim_wy,sim_wz,ik_err_mm\n")
         # Save robot diagnostics (to debug joint/link alignment and tracking on Brev)
+        import subprocess
+        env_rev = os.environ.get("HV22KV_GIT_REV", "").strip()
+        if env_rev:
+            stamped_rev = env_rev
+        else:
+            try:
+                git_rev = subprocess.check_output(["git", "-C", ROOT, "rev-parse", "--short", "HEAD"], text=True, stderr=subprocess.DEVNULL).strip()
+                git_dirty = bool(subprocess.check_output(["git", "-C", ROOT, "status", "--porcelain"], text=True, stderr=subprocess.DEVNULL).strip())
+                stamped_rev = f"{git_rev}{'-dirty' if git_dirty else ''}"
+            except Exception:
+                stamped_rev = "unknown-dirty"
         diag_path = os.path.join(OUTPUTS_DIR, "logs", f"isaac_{suffix}_diag.json")
         diag_data = {
+            "git_rev": stamped_rev,
             "task": args_cli.task,
             "network": args_cli.network,
             "mode": args_cli.mode,
             "replay_mode": "joint_space_pd",
             "renderer": args_cli.renderer,
             "spp": int(args_cli.spp),
+            "layout": args_cli.layout,
+            "cam_res": f"{cw}x{ch}",
             "resolution": args_cli.res,
             "wrist_body": wrist_name,
             "wrist_idx": wrist_idx,
@@ -324,6 +372,11 @@ def main() -> None:
             "mid_align_err_mm": round(mid_err * 1000.0, 2),
             "warmup_err_mm": round(warmup_err * 1000.0, 2),
             "vel_ff_enabled": bool(vel_ff_ok),
+            "min_self_bucket_clr_mm": round(worst_sc.min_clearance_m * 1000.0, 2),
+            "worst_self_pair": worst_sc.worst_pair,
+            "max_elbow_abs_deg": round(max_elbow_deg, 2),
+            "min_elbow_z_m": round(min_elbow_z, 3),
+            "min_wrist_cam_clr_mm": round(min_wcam_clr * 1000.0, 2),
             "n_steps": n_steps,
         }
         with open(diag_path, "w", encoding="utf-8") as df:
@@ -359,7 +412,12 @@ def main() -> None:
             if i % 4 == 0 or need_kf:
                 img_ov = to_torch(cam_ov.data.output["rgb"])[0, :, :, :3].cpu().numpy()
                 img_cu = to_torch(cam_cu.data.output["rgb"])[0, :, :, :3].cpu().numpy()
-                dual = np.concatenate([img_ov, img_cu], axis=1)
+                if args_cli.layout == "quad":
+                    img_wr = to_torch(cam_wr.data.output["rgb"])[0, :, :, :3].cpu().numpy()
+                    img_gn = to_torch(cam_gn.data.output["rgb"])[0, :, :, :3].cpu().numpy()
+                    mosaic = np.vstack([np.hstack([img_ov, img_cu]), np.hstack([img_wr, img_gn])])
+                else:
+                    mosaic = np.hstack([img_ov, img_cu])
                 if not args_cli.no_hud:
                     t_now = h["t"][i]
                     is_clamp = args_cli.task == "clamp_install"
@@ -386,11 +444,16 @@ def main() -> None:
                         clamp_nm=h["clamp_nm"][i],
                         fco_deg=h["fco_deg"][i],
                         slip_active=slip_win is not None and slip_win[0] <= t_now <= slip_win[1],
+                        watchdog_hold=h["watchdog_hold"][i] > 0.5,
+                        video_age_ms=h["video_age_ms"][i],
                         renderer_label=renderer_tag,
                     )
-                    frame = render_hud_frame(dual, hud, bar_height=hud_bar_h)
+                    if args_cli.layout == "quad":
+                        frame = render_quad_hud_frame(mosaic, hud, bar_height=hud_bar_h)
+                    else:
+                        frame = render_hud_frame(mosaic, hud, bar_height=hud_bar_h)
                 else:
-                    frame = dual
+                    frame = mosaic
                 if i % 4 == 0:
                     writer.append_data(frame)
                     frames_written += 1

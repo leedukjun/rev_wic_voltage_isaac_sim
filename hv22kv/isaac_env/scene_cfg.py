@@ -41,13 +41,13 @@ def _build_sky_dome_cfg() -> AssetBaseCfg:
             spawn=sim_utils.DomeLightCfg(
                 texture_file=SKY_HDR_PATH,
                 texture_format="latlong",
-                intensity=550.0,
+                intensity=1250.0,
                 color=(1.0, 1.0, 1.0),
             ),
         )
     return AssetBaseCfg(
         prim_path="/World/DomeLight",
-        spawn=sim_utils.DomeLightCfg(intensity=520.0, color=(0.50, 0.64, 0.82)),
+        spawn=sim_utils.DomeLightCfg(intensity=1150.0, color=(0.50, 0.68, 0.90)),
     )
 
 
@@ -122,13 +122,14 @@ class HV22kVBaseSceneCfg(InteractiveSceneCfg):
 
 @configclass
 class HV22kVCameraSceneCfg(HV22kVBaseSceneCfg):
-    """Demo video recording scene (includes wrist-attached FRP hotstick, emissive arc flash, and 2 RTX cameras)."""
+    """Demo video recording scene (includes FRP hotstick, arc flash, outdoor corridor, and 4 RTX cameras)."""
 
-    # Daylight HDRI sky dome + angled warm directional sun (aligned with SUN_DIR_FROM) + outdoor corridor.
+    # Daylight HDRI sky dome (balanced ambient fill so outdoor shadows stay natural, not pitch black)
+    # + angled warm directional sun (aligned with SUN_DIR_FROM) + outdoor utility corridor.
     dome_light = _build_sky_dome_cfg()
     sun_light = AssetBaseCfg(
         prim_path="/World/SunLight",
-        spawn=sim_utils.DistantLightCfg(intensity=2400.0, angle=1.1, color=(1.0, 0.94, 0.84)),
+        spawn=sim_utils.DistantLightCfg(intensity=2600.0, angle=1.8, color=(1.0, 0.94, 0.84)),
         init_state=AssetBaseCfg.InitialStateCfg(rot=_SUN_ROT_XYZW),
     )
     outdoor_env = AssetBaseCfg(
@@ -149,30 +150,60 @@ class HV22kVCameraSceneCfg(HV22kVBaseSceneCfg):
     overview_cam = CameraCfg(
         prim_path="{ENV_REGEX_NS}/OverviewCam",
         update_period=0.0,
-        height=720,
-        width=1280,
+        height=540,
+        width=960,
         data_types=["rgb"],
         spawn=sim_utils.PinholeCameraCfg(
-            focal_length=15.5, focus_distance=5.0, horizontal_aperture=24.0, clipping_range=(0.1, 220.0)
+            focal_length=15.0, focus_distance=5.5, horizontal_aperture=24.0, clipping_range=(0.1, 650.0)
         ),
         offset=CameraCfg.OffsetCfg(
-            pos=(5.10, 2.05, 9.75),
-            rot=look_at_quat_ros_xyzw((5.10, 2.05, 9.75), (0.85, 0.60, 9.00)),
+            pos=(5.85, 2.25, 10.05),
+            rot=look_at_quat_ros_xyzw((5.85, 2.25, 10.05), (0.85, 0.65, 8.95)),
             convention="ros",
         ),
     )
     closeup_cam = CameraCfg(
         prim_path="{ENV_REGEX_NS}/CloseupCam",
         update_period=0.0,
-        height=720,
-        width=1280,
+        height=540,
+        width=960,
         data_types=["rgb"],
         spawn=sim_utils.PinholeCameraCfg(
-            focal_length=15.0, focus_distance=3.1, horizontal_aperture=24.0, clipping_range=(0.05, 180.0)
+            focal_length=15.5, focus_distance=3.1, horizontal_aperture=24.0, clipping_range=(0.05, 650.0)
         ),
         offset=CameraCfg.OffsetCfg(
-            pos=(2.30, -1.80, 9.30),
-            rot=look_at_quat_ros_xyzw((2.30, -1.80, 9.30), (0.95, 1.15, 9.25)),
+            pos=(2.35, -1.75, 9.25),
+            rot=look_at_quat_ros_xyzw((2.35, -1.75, 9.25), (0.95, 1.15, 9.22)),
+            convention="ros",
+        ),
+    )
+    wrist_cam = CameraCfg(
+        prim_path="{ENV_REGEX_NS}/WristCam",
+        update_period=0.0,
+        height=540,
+        width=960,
+        data_types=["rgb"],
+        spawn=sim_utils.PinholeCameraCfg(
+            focal_length=14.0, focus_distance=1.0, horizontal_aperture=24.0, clipping_range=(0.04, 650.0)
+        ),
+        offset=CameraCfg.OffsetCfg(
+            pos=(1.05, 1.58, 9.25),
+            rot=look_at_quat_ros_xyzw((1.05, 1.58, 9.25), CLAMP_TARGET_POS),
+            convention="ros",
+        ),
+    )
+    ground_cam = CameraCfg(
+        prim_path="{ENV_REGEX_NS}/GroundCam",
+        update_period=0.0,
+        height=540,
+        width=960,
+        data_types=["rgb"],
+        spawn=sim_utils.PinholeCameraCfg(
+            focal_length=14.0, focus_distance=14.0, horizontal_aperture=24.0, clipping_range=(0.1, 650.0)
+        ),
+        offset=CameraCfg.OffsetCfg(
+            pos=(-5.20, 14.50, 2.40),
+            rot=look_at_quat_ros_xyzw((-5.20, 14.50, 2.40), (2.60, 1.80, 5.10)),
             convention="ros",
         ),
     )

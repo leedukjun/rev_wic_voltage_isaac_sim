@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # Set up Isaac Lab v3.0.0 GA + Isaac Sim + auxiliary tools on a Brev GPU instance.
-# Usage: bash scripts/brev/setup_brev.sh [--with-fem] [--with-sionna]
+# Usage: bash scripts/brev/setup_brev.sh [--with-fem] [--with-sionna] [--with-blender]
 set -euo pipefail
 
 WITH_FEM=0
 WITH_SIONNA=0
+WITH_BLENDER=0
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 for arg in "$@"; do
     case "$arg" in
         --with-fem) WITH_FEM=1 ;;
         --with-sionna) WITH_SIONNA=1 ;;
+        --with-blender) WITH_BLENDER=1 ;;
     esac
 done
 
@@ -72,3 +75,6 @@ if [ "$WITH_SIONNA" -eq 1 ] && [ ! -x "$WORK_DIR/.venv_sionna/bin/python" ]; the
 fi
 
 .venv/bin/python -c "import torch, isaaclab, PIL, imageio; print('READY | torch:', torch.__version__, '| cuda:', torch.cuda.is_available(), '| isaaclab:', isaaclab.__file__)"
+if [ "$WITH_BLENDER" -eq 1 ]; then
+    bash "$SCRIPT_DIR/install_blender.sh" "$WORK_DIR/blender" || echo "[Warn] Blender install failed; keeping uploaded/procedural CAD assets"
+fi

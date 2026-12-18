@@ -273,7 +273,8 @@ RUN_STAGE="upload"
 echo ">>> [2/5] Uploading project code (via $REMOTE_CMD_MODE)..."
 tar --exclude='outputs/videos/*' --exclude='outputs/weights/*' \
     --exclude='outputs/logs/brev_*.log' --exclude='outputs/logs/last_run_status.json' \
-    --exclude='outputs/logs/keyframes/*' --exclude='assets/textures/*' \
+    --exclude='outputs/logs/isaac_*' \
+    --exclude='outputs/logs/keyframes/*' --exclude='assets/textures/*' --exclude='assets/cc0_models/*' \
     --exclude='.venv' --exclude='__pycache__' \
     -czf "$LOCAL_UP_TAR" -C "$PROJECT_DIR" .
 if [ "$REMOTE_CMD_MODE" = "ssh" ]; then
@@ -283,10 +284,15 @@ else
 fi
 rm -f "$LOCAL_UP_TAR"
 
+LOCAL_GIT_REV="$(git -C "$PROJECT_DIR" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+if [ -n "$(git -C "$PROJECT_DIR" status --porcelain 2>/dev/null || true)" ]; then
+    LOCAL_GIT_REV="${LOCAL_GIT_REV}-dirty"
+fi
+
 TIMEOUT_SEC=$((TIMEOUT_MIN * 60))
 RUN_STAGE="remote_exec"
-echo ">>> [3/5] Running remote job '$RUN_MODE' (via $REMOTE_CMD_MODE, hard timeout: ${TIMEOUT_MIN} min)..."
-REMOTE_ONE_LINER="mkdir -p ~/workspace/hv22kv_robot_sim && tar -xzf /tmp/hv22kv_upload.tar.gz -C ~/workspace/hv22kv_robot_sim && bash ~/workspace/hv22kv_robot_sim/scripts/brev/remote_job.sh '$RUN_MODE' '$MAX_ITER' '$NUM_ENVS' '$WITH_FEM' '$WITH_SIONNA'"
+echo ">>> [3/5] Running remote job '$RUN_MODE' (via $REMOTE_CMD_MODE, hard timeout: ${TIMEOUT_MIN} min, git_rev=$LOCAL_GIT_REV)..."
+REMOTE_ONE_LINER="mkdir -p ~/workspace/hv22kv_robot_sim && tar -xzf /tmp/hv22kv_upload.tar.gz -C ~/workspace/hv22kv_robot_sim && HV22KV_GIT_REV='$LOCAL_GIT_REV' bash ~/workspace/hv22kv_robot_sim/scripts/brev/remote_job.sh '$RUN_MODE' '$MAX_ITER' '$NUM_ENVS' '$WITH_FEM' '$WITH_SIONNA'"
 if [ "$REMOTE_CMD_MODE" = "ssh" ]; then
     timeout "$TIMEOUT_SEC" ssh -T -o BatchMode=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=10 "$INST_NAME" "$REMOTE_ONE_LINER" </dev/null
 else

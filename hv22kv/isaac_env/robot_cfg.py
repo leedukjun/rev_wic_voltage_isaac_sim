@@ -15,6 +15,7 @@ from hv22kv.constants import (
 def build_ur10e_cfg(
     prim_path: str = "{ENV_REGEX_NS}/Robot",
     disable_gravity: bool = False,
+    enable_self_collisions: bool = True,
     shoulder_stiffness: float = 1200.0,
     shoulder_damping: float = 110.0,
     wrist_stiffness: float = 500.0,
@@ -43,6 +44,13 @@ def build_ur10e_cfg(
             cfg.spawn.rigid_props = sim_utils.RigidBodyPropertiesCfg(disable_gravity=disable_gravity)
         else:
             cfg.spawn.rigid_props.disable_gravity = disable_gravity
+    if cfg.spawn is not None and hasattr(cfg.spawn, "articulation_props"):
+        if cfg.spawn.articulation_props is None:
+            cfg.spawn.articulation_props = sim_utils.ArticulationRootPropertiesCfg(
+                enabled_self_collisions=enable_self_collisions
+            )
+        else:
+            cfg.spawn.articulation_props.enabled_self_collisions = enable_self_collisions
     if cfg.spawn is not None and hasattr(cfg.spawn, "activate_contact_sensors"):
         cfg.spawn.activate_contact_sensors = True
 

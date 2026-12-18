@@ -26,9 +26,20 @@ pack_outputs() {
 }
 trap pack_outputs EXIT
 
+cad_assets_ready() {
+    [ -f assets/cad/bucket_truck.usdc ] \
+        && [ -f assets/cad/frp_bucket_pedestal.usdc ] \
+        && [ -f assets/cad/hotline_clamp.usdc ] \
+        && [ -f assets/cad/fco_fuse_tube_c.usdc ] \
+        && [ -f assets/cad/fco_hood_hardware.usdc ]
+}
+
 SETUP_FLAGS=()
 [ "$WITH_FEM" -eq 1 ] && SETUP_FLAGS+=(--with-fem)
 [ "$WITH_SIONNA" -eq 1 ] && SETUP_FLAGS+=(--with-sionna)
+if ! cad_assets_ready; then
+    SETUP_FLAGS+=(--with-blender)
+fi
 
 {
     echo "=== REMOTE START ==="
@@ -38,6 +49,7 @@ SETUP_FLAGS=()
     bash scripts/brev/setup_brev.sh "${SETUP_FLAGS[@]}"
     # shellcheck disable=SC1091
     source "$HOME/workspace/IsaacLab/.venv/bin/activate"
+    export PATH="$HOME/.local/bin:$PATH"
     export ACCEPT_EULA=Y
     export OMNI_KIT_ACCEPT_EULA=YES
     export PRIVACY_CONSENT=Y
@@ -51,14 +63,28 @@ SETUP_FLAGS=()
         df -h "$HOME/workspace" /tmp
         echo "isaaclab_git: $(git -C "$HOME/workspace/IsaacLab" describe --tags --always 2>/dev/null || echo unknown)"
         python -c "import sys, torch, isaaclab; import isaaclab_assets.robots.universal_robots as ur; print('python:', sys.version.split()[0], 'torch:', torch.__version__, 'cuda:', torch.cuda.is_available(), 'isaaclab:', getattr(isaaclab, '__version__', '?'), 'ur_attrs:', [a for a in dir(ur) if 'UR10' in a])"
-        for b in gmsh ElmerSolver ElmerGrid omc ffmpeg; do
+        for b in gmsh ElmerSolver ElmerGrid omc ffmpeg blender; do
             echo "bin_${b}: $(command -v "$b" 2>/dev/null || echo missing)"
         done
     } > outputs/logs/remote_env_diag.txt 2>&1 || true
     cat outputs/logs/remote_env_diag.txt || true
 
-    echo ">>> [Remote] Generating 1:1 USD assets & Modelica model..."
+    echo ">>> [Remote] Generating 1:1 USD assets, PBR textures, CAD & CC0 3D models..."
     python scripts/generate_assets.py
+    if ! cad_assets_ready; then
+        BLENDER_BIN="$(command -v blender 2>/dev/null || true)"
+        [ -z "$BLENDER_BIN" ] && [ -x "$HOME/workspace/blender/blender" ] && BLENDER_BIN="$HOME/workspace/blender/blender"
+        if [ -n "$BLENDER_BIN" ]; then
+            echo ">>> [Remote] Rebuilding missing CAD .usdc files with Blender..."
+            "$BLENDER_BIN" --background --python-exit-code 1 --python scripts/build_blender_assets.py -- --out assets/cad \
+                || echo "[Warn] Blender CAD rebuild failed; using procedural fallbacks"
+        else
+            echo "[Warn] CAD .usdc missing and Blender unavailable; using procedural fallbacks"
+        fi
+    fi
+    python scripts/fetch_cc0_assets.py --models || echo "[Warn] CC0 asset fetch partially failed; keeping fallbacks"
+    python scripts/prepare_cc0_models.py || echo "[Warn] CC0 model alignment skipped; keeping procedural props"
+    python scripts/generate_assets.py --usd-only
     python scripts/export_modelica.py
 
     if [ "$WITH_FEM" -eq 1 ] && command -v ElmerSolver >/dev/null 2>&1; then
@@ -76,15 +102,15 @@ SETUP_FLAGS=()
     fi
 
     if [ "$RUN_MODE" = "smoke" ]; then
-        echo ">>> [Remote] Running 4s smoke test video..."
-        python scripts/run_isaac_demo.py --task clamp_install --network 5g_urllc --max_steps 120
+        echo ">>> [Remote] Running 4s smoke test video (public 5G eMBB)..."
+        python scripts/run_isaac_demo.py --task clamp_install --network 5g_embb_rural --max_steps 120
     fi
 
     if [ "$RUN_MODE" = "demo" ] || [ "$RUN_MODE" = "all" ]; then
-        echo ">>> [Remote] Recording 4 HUD MP4 demo videos..."
-        python scripts/run_isaac_demo.py --task clamp_install --network 5g_urllc
-        python scripts/run_isaac_demo.py --task fco_open --network 5g_urllc
-        python scripts/run_isaac_demo.py --task fco_close --network 5g_urllc
+        echo ">>> [Remote] Recording 4 HUD MP4 demo videos (public 5G eMBB + 4G LTE slip)..."
+        python scripts/run_isaac_demo.py --task clamp_install --network 5g_embb_rural
+        python scripts/run_isaac_demo.py --task fco_open --network 5g_embb_rural
+        python scripts/run_isaac_demo.py --task fco_close --network 5g_embb_rural
         python scripts/run_isaac_demo.py --task clamp_install --network 4g_lte --mode teleop_only --inject_slip
     fi
 

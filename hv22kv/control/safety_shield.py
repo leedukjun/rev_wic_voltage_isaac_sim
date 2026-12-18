@@ -16,7 +16,7 @@ Guarantees:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import List, Optional, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -34,6 +34,8 @@ from hv22kv.geometry import (
     CapsuleObstacle,
     point_to_pole_surface,
     point_to_segment_dist_and_normal,
+    segment_segment_dist_and_normal,
+    segment_to_pole_surface,
 )
 
 
@@ -95,6 +97,7 @@ class ElectricalCBFSafetyShield:
         alpha_dist: float = 4.0,
         alpha_field: float = 3.0,
         max_tip_speed_m_s: float = 0.55,
+        shell_margin_m: float = 0.015,
         enabled: bool = True,
     ) -> None:
         self.obstacles = obstacles
@@ -105,6 +108,7 @@ class ElectricalCBFSafetyShield:
         self.alpha_dist = alpha_dist
         self.alpha_field = alpha_field
         self.max_tip_speed_m_s = max_tip_speed_m_s
+        self.shell_margin_m = shell_margin_m
         self.enabled = enabled
         self.base_pos = np.array(ROBOT_BASE_POS, dtype=np.float64)
 
@@ -119,6 +123,7 @@ class ElectricalCBFSafetyShield:
         e_wrist_grad: np.ndarray,
         circuit_state: Optional[CircuitState] = None,
         speed_limit_override: Optional[float] = None,
+        metallic_capsules: Optional[Sequence[Tuple[str, np.ndarray, np.ndarray, float]]] = None,
     ) -> ShieldOutput:
         v_in = np.asarray(v_des, dtype=np.float64).reshape(3).copy()
         v_max = self.max_tip_speed_m_s if speed_limit_override is None else speed_limit_override
@@ -143,21 +148,39 @@ class ElectricalCBFSafetyShield:
         constraints: List[Tuple[np.ndarray, float, str]] = []
         min_h = float("inf")
 
-        # 1. CBF constraints for UR10e wrist & metallic joints (QCVN 01:2020/BCT: 0.70 m)
-        # Skip fixed base (idx 0) as it is stationary
-        for idx in range(1, len(metallic_keypoints)):
-            pt = metallic_keypoints[idx]
-            d_pole, n_pole = point_to_pole_surface(pt)
-            h_pole = d_pole - self.mad_metal_m
-            min_h = min(min_h, h_pole)
-            if h_pole < 0.45:
-                constraints.append((n_pole, -self.alpha_dist * h_pole, f"metal{idx}_pole"))
-            for ob in self.obstacles:
-                d_raw, _, n = point_to_segment_dist_and_normal(pt, ob.p0, ob.p1)
-                h = (d_raw - ob.radius) - self.mad_metal_m
-                min_h = min(min_h, h)
-                if h < 0.45:
-                    constraints.append((n, -self.alpha_dist * h, f"metal{idx}_{ob.name}"))
+        # 1. CBF constraints for UR10e metallic outer shell (QCVN 25:2025/BCT Table 1.3: 0.60 m + discretization buffer)
+        # Skip fixed base/pedestal capsules as they are stationary.
+        eff_mad = self.mad_metal_m + self.shell_margin_m
+        if metallic_capsules is not None:
+            for cap_name, p0, p1, r_cap in metallic_capsules:
+                if cap_name in ("base", "pedestal"):
+                    continue
+                d_pole, n_pole = segment_to_pole_surface(p0, p1)
+                h_pole = (d_pole - r_cap) - eff_mad
+                min_h = min(min_h, (d_pole - r_cap) - self.mad_metal_m)
+                if h_pole < 0.45:
+                    constraints.append((n_pole, -self.alpha_dist * h_pole, f"{cap_name}_pole"))
+                for ob in self.obstacles:
+                    d_raw, n = segment_segment_dist_and_normal(p0, p1, ob.p0, ob.p1)
+                    h = (d_raw - ob.radius - r_cap) - eff_mad
+                    min_h = min(min_h, (d_raw - ob.radius - r_cap) - self.mad_metal_m)
+                    if h < 0.45:
+                        constraints.append((n, -self.alpha_dist * h, f"{cap_name}_{ob.name}"))
+        else:
+            # Backward-compatible point-based check (when caller omits outer-shell capsules)
+            for idx in range(1, len(metallic_keypoints)):
+                pt = metallic_keypoints[idx]
+                d_pole, n_pole = point_to_pole_surface(pt)
+                h_pole = d_pole - self.mad_metal_m
+                min_h = min(min_h, h_pole)
+                if h_pole < 0.45:
+                    constraints.append((n_pole, -self.alpha_dist * h_pole, f"metal{idx}_pole"))
+                for ob in self.obstacles:
+                    d_raw, _, n = point_to_segment_dist_and_normal(pt, ob.p0, ob.p1)
+                    h = (d_raw - ob.radius) - self.mad_metal_m
+                    min_h = min(min_h, h)
+                    if h < 0.45:
+                        constraints.append((n, -self.alpha_dist * h, f"metal{idx}_{ob.name}"))
 
         # 2. CBF constraints for insulated stick tip (only block NON-target phases and ground)
         d_pole_t, n_pole_t = point_to_pole_surface(tip_pos)

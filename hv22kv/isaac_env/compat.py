@@ -93,6 +93,23 @@ def quat_y_rot_xyzw(angle_rad: float) -> Tuple[float, float, float, float]:
     return (0.0, math.sin(0.5 * angle_rad), 0.0, math.cos(0.5 * angle_rad))
 
 
+def set_camera_look_at(camera, eye_xyz: Sequence[float], target_xyz: Sequence[float], device) -> None:
+    """Aim an Isaac Lab Camera (single env) from `eye_xyz` toward `target_xyz` with +Z up."""
+    import torch
+
+    eye_t = torch.tensor([[float(eye_xyz[0]), float(eye_xyz[1]), float(eye_xyz[2])]], device=device, dtype=torch.float32)
+    tgt_t = torch.tensor([[float(target_xyz[0]), float(target_xyz[1]), float(target_xyz[2])]], device=device, dtype=torch.float32)
+    if hasattr(camera, "set_world_poses_from_view"):
+        try:
+            camera.set_world_poses_from_view(eyes=eye_t, targets=tgt_t)
+            return
+        except TypeError:
+            pass
+    q_ros = look_at_quat_ros_xyzw(eye_xyz, target_xyz)
+    q_t = torch.tensor([list(q_ros)], device=device, dtype=torch.float32)
+    camera.set_world_poses(positions=eye_t, orientations=q_t, convention="ros")
+
+
 def look_at_quat_ros_xyzw(
     eye: Sequence[float], target: Sequence[float], up: Sequence[float] = (0.0, 0.0, 1.0)
 ) -> Tuple[float, float, float, float]:

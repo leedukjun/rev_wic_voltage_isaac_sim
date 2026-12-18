@@ -228,6 +228,133 @@ def evaluate_clearances(
     )
 
 
+def segment_segment_dist_and_normal(
+    a0: np.ndarray, a1: np.ndarray, b0: np.ndarray, b1: np.ndarray
+) -> Tuple[float, np.ndarray]:
+    """Return (min Euclidean distance, unit normal pointing FROM segment B TOWARD segment A)."""
+    ax0, ay0, az0 = float(a0[0]), float(a0[1]), float(a0[2])
+    bx0, by0, bz0 = float(b0[0]), float(b0[1]), float(b0[2])
+    ux, uy, uz = float(a1[0]) - ax0, float(a1[1]) - ay0, float(a1[2]) - az0
+    vx, vy, vz = float(b1[0]) - bx0, float(b1[1]) - by0, float(b1[2]) - bz0
+    wx, wy, wz = ax0 - bx0, ay0 - by0, az0 - bz0
+    a = ux * ux + uy * uy + uz * uz
+    b = ux * vx + uy * vy + uz * vz
+    c = vx * vx + vy * vy + vz * vz
+    d = ux * wx + uy * wy + uz * wz
+    e = vx * wx + vy * wy + vz * wz
+    denom = a * c - b * b
+    if denom < 1e-10:
+        sn, sd, tn, td = 0.0, 1.0, e, c
+    else:
+        sn, sd, tn, td = b * e - c * d, denom, a * e - b * d, denom
+        if sn < 0.0:
+            sn, tn, td = 0.0, e, c
+        elif sn > sd:
+            sn, tn, td = sd, e + b, c
+    if tn < 0.0:
+        tn = 0.0
+        if -d < 0.0:
+            sn = 0.0
+        elif -d > a:
+            sn = sd
+        else:
+            sn, sd = -d, a
+    elif tn > td:
+        tn = td
+        if (-d + b) < 0.0:
+            sn = 0.0
+        elif (-d + b) > a:
+            sn = sd
+        else:
+            sn, sd = (-d + b), a
+    sc = 0.0 if abs(sn) < 1e-10 else sn / sd
+    tc = 0.0 if (abs(tn) < 1e-10 or abs(td) < 1e-12) else tn / td
+    dx = wx + sc * ux - tc * vx
+    dy = wy + sc * uy - tc * vy
+    dz = wz + sc * uz - tc * vz
+    dist = (dx * dx + dy * dy + dz * dz) ** 0.5
+    if dist < 1e-9:
+        return 0.0, np.array([1.0, 0.0, 0.0], dtype=np.float64)
+    inv = 1.0 / dist
+    return dist, np.array([dx * inv, dy * inv, dz * inv], dtype=np.float64)
+
+
+def segment_to_pole_surface(a0: np.ndarray, a1: np.ndarray) -> Tuple[float, np.ndarray]:
+    """Approximate minimum distance from segment [a0, a1] to the tapered BTLT pole surface."""
+    p0 = np.array([0.0, 0.0, 0.0], dtype=np.float64)
+    p1 = np.array([0.0, 0.0, POLE_HEIGHT_M], dtype=np.float64)
+    # Closest point on the tapered pole lies near the closest point on the pole axis; check endpoints + axis-closest.
+    ax0, ay0, az0 = float(a0[0]), float(a0[1]), float(a0[2])
+    ux, uy, uz = float(a1[0]) - ax0, float(a1[1]) - ay0, float(a1[2]) - az0
+    denom = ux * ux + uy * uy
+    t_xy = float(np.clip(-(ax0 * ux + ay0 * uy) / denom, 0.0, 1.0)) if denom > 1e-10 else 0.0
+    best_d = float("inf")
+    best_n = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+    for t in (0.0, 0.5, 1.0, t_xy):
+        pt = np.array([ax0 + t * ux, ay0 + t * uy, az0 + t * uz], dtype=np.float64)
+        d, n = point_to_pole_surface(pt)
+        if d < best_d:
+            best_d, best_n = d, n
+    return best_d, best_n
+
+
+def evaluate_capsule_clearances(
+    metallic_capsules: Iterable[Tuple[str, np.ndarray, np.ndarray, float]],
+    target_phase: str = "C",
+    obstacles: Optional[List[CapsuleObstacle]] = None,
+    mad_m: float = MAD_QCVN_22KV_M,
+) -> ClearanceReport:
+    """Evaluate minimum outer-shell surface distances from UR10e metallic capsules to phases & ground."""
+    if obstacles is None:
+        obstacles = build_pole_obstacles()
+
+    min_phase = {ph: float("inf") for ph in PHASE_NAMES}
+    min_ground = float("inf")
+    closest_name = "none"
+    closest_dist = float("inf")
+    closest_normal = np.array([1.0, 0.0, 0.0], dtype=np.float64)
+
+    for cap_name, p0, p1, r_cap in metallic_capsules:
+        d_pole_raw, n_pole = segment_to_pole_surface(p0, p1)
+        d_pole = d_pole_raw - r_cap
+        if d_pole < min_ground:
+            min_ground = d_pole
+        if d_pole < closest_dist:
+            closest_dist = d_pole
+            closest_name = f"{cap_name}->pole_body"
+            closest_normal = n_pole
+
+        for ob in obstacles:
+            d_raw, normal = segment_segment_dist_and_normal(p0, p1, ob.p0, ob.p1)
+            d = d_raw - (ob.radius + r_cap)
+            if ob.kind in ("phase", "fco_live") and ob.phase is not None:
+                if d < min_phase[ob.phase]:
+                    min_phase[ob.phase] = d
+            elif ob.kind == "ground":
+                if d < min_ground:
+                    min_ground = d
+            if d < closest_dist:
+                closest_dist = d
+                closest_name = f"{cap_name}->{ob.name}"
+                closest_normal = normal
+
+    other_phases = [min_phase[ph] for ph in PHASE_NAMES if ph != target_phase]
+    min_other = min(other_phases) if other_phases else float("inf")
+    min_any = min(min_phase.values())
+    violated = (min_any < mad_m) or (min_ground < mad_m)
+
+    return ClearanceReport(
+        min_phase_dist_m=min_phase,
+        min_ground_dist_m=min_ground,
+        min_other_phase_dist_m=min_other,
+        min_any_phase_dist_m=min_any,
+        closest_hazard_name=closest_name,
+        closest_hazard_dist_m=closest_dist,
+        closest_hazard_normal=closest_normal,
+        wrist_mad_violated=violated,
+    )
+
+
 def tip_phase_distances(
     tip_pos: np.ndarray, obstacles: Optional[List[CapsuleObstacle]] = None
 ) -> Tuple[Dict[str, float], float]:

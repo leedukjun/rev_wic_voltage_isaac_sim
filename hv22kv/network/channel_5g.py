@@ -141,20 +141,28 @@ def get_profile(name: str | NetworkProfileName) -> NetworkProfile:
 @dataclass
 class LinkMetrics:
     rtt_ms: float = 0.0
+    video_delay_ms: float = 0.0
+    video_age_ms: float = 0.0
+    effective_loop_delay_ms: float = 0.0  # end-to-end feedback (video/telemetry) + command delay
     snr_eff_db: float = 40.0
     bler: float = 0.0
     ul_sent: int = 0
     ul_dropped: int = 0
+    video_sent: int = 0
+    video_dropped: int = 0
     dl_sent: int = 0
     dl_dropped: int = 0
     dl_age_ms: float = 0.0
-    watchdog_active: bool = False
+    watchdog_active: bool = False         # True when EITHER command DL OR video UL watchdog trips
+    dl_watchdog_active: bool = False
+    video_watchdog_active: bool = False
     in_fade: bool = False
+    blackout_active: bool = False
 
     @property
     def loss_rate(self) -> float:
-        tot = self.ul_sent + self.dl_sent
-        return (self.ul_dropped + self.dl_dropped) / tot if tot > 0 else 0.0
+        tot = self.ul_sent + self.video_sent + self.dl_sent
+        return (self.ul_dropped + self.video_dropped + self.dl_dropped) / tot if tot > 0 else 0.0
 
 
 class _SionnaBLERTable:
@@ -190,44 +198,97 @@ class _OneWayLink:
         self.lut = lut
         self.rng = rng
         self.in_fade = False
+        self.blackout = False
+        self.next_tx_free_s: float = 0.0
+        self.max_queue_delay_s: float = 0.25  # real-time RTP/WebRTC drop-tail buffer
         self.queue: list[Tuple[float, float, Any]] = []  # (arrive_s, sent_s, payload)
         self.last_payload: Any = None
         self.last_sent_s: float = -1e9
         self.sent = 0
         self.dropped = 0
         self.last_delay_ms = base_delay_ms
+        # Separate video delivery stream sharing the exact same physical radio FIFO & fade state
+        self.video_queue: list[Tuple[float, float, Any]] = []
+        self.last_video: Any = None
+        self.last_video_sent_s: float = -1e9
+        self.video_sent = 0
+        self.video_dropped = 0
+        self.last_video_delay_ms = base_delay_ms
 
     def reset(self) -> None:
         self.in_fade = False
+        self.blackout = False
+        self.next_tx_free_s = 0.0
         self.queue.clear()
         self.last_payload = None
         self.last_sent_s = -1e9
         self.sent = 0
         self.dropped = 0
         self.last_delay_ms = self.base_delay_ms
+        self.video_queue.clear()
+        self.last_video = None
+        self.last_video_sent_s = -1e9
+        self.video_sent = 0
+        self.video_dropped = 0
+        self.last_video_delay_ms = self.base_delay_ms
 
-    def send(self, now_s: float, payload: Any, payload_bytes: int, e_max_kv_m: float) -> Tuple[float, float]:
-        self.sent += 1
+    def _transmit(
+        self,
+        now_s: float,
+        payload: Any,
+        payload_bytes: int,
+        e_max_kv_m: float,
+        is_video: bool = False,
+        extra_codec_ms: float = 0.0,
+    ) -> Tuple[float, float]:
+        if is_video:
+            self.video_sent += 1
+        else:
+            self.sent += 1
         p = self.profile
+        if self.blackout:
+            if is_video:
+                self.video_dropped += 1
+            else:
+                self.dropped += 1
+            return -20.0, 1.0
         if p.name == NetworkProfileName.IDEAL:
-            self.last_payload = payload
-            self.last_sent_s = now_s
-            self.last_delay_ms = 0.0
+            if is_video:
+                self.last_video = payload
+                self.last_video_sent_s = now_s
+                self.last_video_delay_ms = 0.0
+            else:
+                self.last_payload = payload
+                self.last_sent_s = now_s
+                self.last_delay_ms = 0.0
             return p.base_snr_db, 0.0
 
-        # Gilbert-Elliott fade transition
-        if self.in_fade:
-            if self.rng.random() < p.p_fade_to_good:
-                self.in_fade = False
-        else:
-            if self.rng.random() < p.p_good_to_fade:
-                self.in_fade = True
+        # Gilbert-Elliott fade transition (advance only on primary state packet cadence to avoid double-stepping)
+        if not is_video:
+            if self.in_fade:
+                if self.rng.random() < p.p_fade_to_good:
+                    self.in_fade = False
+            else:
+                if self.rng.random() < p.p_good_to_fade:
+                    self.in_fade = True
 
         # EMI impulse noise proportional to log of electric field near 22 kV line
         emi_penalty = p.emi_sensitivity_db * math.log10(1.0 + max(e_max_kv_m, 0.0) / 20.0)
         fade_penalty = p.fade_depth_db if self.in_fade else 0.0
         snr_eff = p.base_snr_db - emi_penalty - fade_penalty + float(self.rng.normal(0.0, 1.0))
         bler = self.lut.lookup(snr_eff, p.snr_threshold_db)
+
+        # Shared FIFO transmitter serialization queue (MCS drops to ~0.55x throughput during fade)
+        eff_bw_mbps = self.bandwidth_mbps * (0.55 if self.in_fade else 1.0)
+        ser_s = (payload_bytes * 8.0) / (eff_bw_mbps * 1e6)
+        q_wait_s = max(0.0, self.next_tx_free_s - now_s)
+        if q_wait_s + ser_s > self.max_queue_delay_s:
+            if is_video:
+                self.video_dropped += 1
+            else:
+                self.dropped += 1
+            return snr_eff, bler
+        self.next_tx_free_s = max(now_s, self.next_tx_free_s) + ser_s
 
         # HARQ chasing/IR model (~2.5 dB effective SNR gain per retry)
         retries = 0
@@ -239,24 +300,40 @@ class _OneWayLink:
                 retries = r
                 break
         if not delivered:
-            self.dropped += 1
+            if is_video:
+                self.video_dropped += 1
+            else:
+                self.dropped += 1
             return snr_eff, bler
 
-        # Shifted-Gamma + HARQ + serialization delay
+        # Shifted-Gamma jitter + FIFO queuing/serialization + HARQ + codec delay
         if self.jitter_ms > 0.0:
             shape = 4.0
             scale = self.jitter_ms / math.sqrt(shape)
             jitter = float(self.rng.gamma(shape, scale)) - shape * scale * 0.5
         else:
             jitter = 0.0
-        ser_ms = (payload_bytes * 8.0) / (self.bandwidth_mbps * 1e3)
-        delay_ms = max(0.5, self.base_delay_ms + jitter + retries * p.harq_rtt_ms + ser_ms)
-        self.last_delay_ms = delay_ms
-        self.queue.append((now_s + delay_ms * 1e-3, now_s, payload))
+        tx_ms = (q_wait_s + ser_s) * 1e3
+        delay_ms = max(0.5, self.base_delay_ms + jitter + retries * p.harq_rtt_ms + tx_ms + extra_codec_ms)
+        arrive_s = now_s + delay_ms * 1e-3
+        if is_video:
+            self.last_video_delay_ms = delay_ms
+            self.video_queue.append((arrive_s, now_s, payload))
+        else:
+            self.last_delay_ms = delay_ms
+            self.queue.append((arrive_s, now_s, payload))
         return snr_eff, bler
 
+    def send(self, now_s: float, payload: Any, payload_bytes: int, e_max_kv_m: float) -> Tuple[float, float]:
+        return self._transmit(now_s, payload, payload_bytes, e_max_kv_m, is_video=False)
+
+    def send_video(
+        self, now_s: float, payload: Any, payload_bytes: int, e_max_kv_m: float, codec_delay_ms: float = 25.0
+    ) -> Tuple[float, float]:
+        return self._transmit(now_s, payload, payload_bytes, e_max_kv_m, is_video=True, extra_codec_ms=codec_delay_ms)
+
     def receive(self, now_s: float) -> Tuple[Any, float]:
-        """Return the latest arrived packet (discard older out-of-order packets)."""
+        """Return the latest arrived state packet (discard older out-of-order packets)."""
         remaining = []
         for item in self.queue:
             arrive_s, sent_s, payload = item
@@ -270,6 +347,21 @@ class _OneWayLink:
         age_ms = max(0.0, (now_s - self.last_sent_s) * 1e3) if self.last_payload is not None else 0.0
         return self.last_payload, age_ms
 
+    def receive_video(self, now_s: float) -> Tuple[Any, float]:
+        """Return the latest decoded video frame and its capture-to-now age (ms)."""
+        remaining = []
+        for item in self.video_queue:
+            arrive_s, sent_s, payload = item
+            if arrive_s <= now_s:
+                if sent_s >= self.last_video_sent_s:
+                    self.last_video_sent_s = sent_s
+                    self.last_video = payload
+            else:
+                remaining.append(item)
+        self.video_queue = remaining
+        age_ms = max(0.0, (now_s - self.last_video_sent_s) * 1e3) if self.last_video is not None else 0.0
+        return self.last_video, age_ms
+
 
 class BidirectionalLink:
     """Bidirectional communication link (Uplink: Robot->Operator, Downlink: Operator->Robot)."""
@@ -279,8 +371,10 @@ class BidirectionalLink:
         profile: str | NetworkProfileName = NetworkProfileName.NR_5G_URLLC,
         seed: int = 42,
         sionna_lut_path: Optional[str] = None,
+        video_watchdog_timeout_ms: float = 450.0,
     ) -> None:
         self.profile = get_profile(profile)
+        self.video_watchdog_timeout_ms = float(video_watchdog_timeout_ms)
         self.rng = np.random.default_rng(seed)
         self.lut = _SionnaBLERTable(sionna_lut_path)
         self.ul = _OneWayLink(
@@ -301,15 +395,24 @@ class BidirectionalLink:
         )
         self.metrics = LinkMetrics(snr_eff_db=self.profile.base_snr_db)
         self._rtt_hist: Deque[float] = deque(maxlen=25)
+        self._vid_hist: Deque[float] = deque(maxlen=25)
+        self._blackout = False
+
+    def set_blackout(self, active: bool) -> None:
+        """Simulate complete RF link loss on both UL and DL (for fail-safe hold stress tests)."""
+        self._blackout = bool(active)
+        self.ul.blackout = self._blackout
+        self.dl.blackout = self._blackout
 
     def reset(self) -> None:
         self.ul.reset()
         self.dl.reset()
         self._rtt_hist.clear()
+        self._vid_hist.clear()
+        self._blackout = False
         self.metrics = LinkMetrics(snr_eff_db=self.profile.base_snr_db)
 
-    def send_telemetry(self, now_s: float, telemetry: Any, e_max_kv_m: float, payload_bytes: int = 6400) -> None:
-        # 6400 bytes ~ robot state + H.265 compressed 60 fps video packet (~3 Mbps)
+    def send_telemetry(self, now_s: float, telemetry: Any, e_max_kv_m: float, payload_bytes: int = 256) -> None:
         snr, bler = self.ul.send(now_s, telemetry, payload_bytes, e_max_kv_m)
         self.metrics.snr_eff_db = snr
         self.metrics.bler = bler
@@ -318,21 +421,63 @@ class BidirectionalLink:
         payload, _ = self.ul.receive(now_s)
         return payload
 
+    def send_video_frame(
+        self,
+        now_s: float,
+        frame_payload: Any,
+        e_max_kv_m: float,
+        is_keyframe: bool = False,
+        p_frame_bytes: int = 40_000,
+        i_frame_bytes: int = 120_000,
+        codec_delay_ms: float = 25.0,
+    ) -> None:
+        """Transmit a 30 fps H.265 dual-view teleop video frame (~12 Mbps avg) over the shared UL FIFO."""
+        nbytes = i_frame_bytes if is_keyframe else p_frame_bytes
+        self.ul.send_video(now_s, frame_payload, nbytes, e_max_kv_m, codec_delay_ms=codec_delay_ms)
+
+    def recv_video_frame(self, now_s: float) -> Tuple[Any, float]:
+        """Return (latest_decoded_frame, capture_to_now_age_ms)."""
+        frame, age_ms = self.ul.receive_video(now_s)
+        if frame is not None:
+            self._vid_hist.append(age_ms)
+        return frame, age_ms
+
     def send_command(self, now_s: float, cmd: Any, e_max_kv_m: float, payload_bytes: int = 128) -> None:
         self.dl.send(now_s, cmd, payload_bytes, e_max_kv_m)
 
     def recv_command(self, now_s: float) -> Tuple[Any, bool]:
         """Return (latest_command, watchdog_active)."""
         payload, age_ms = self.dl.receive(now_s)
-        watchdog = payload is not None and age_ms > self.profile.watchdog_timeout_ms
+        _, vid_age_ms = self.ul.receive_video(now_s)
+        dl_wd = payload is not None and age_ms > self.profile.watchdog_timeout_ms
+        vid_wd = (
+            self.profile.name != NetworkProfileName.IDEAL
+            and self.ul.video_sent > 0
+            and (
+                (self.ul.last_video is not None and vid_age_ms > self.video_watchdog_timeout_ms)
+                or (self.ul.last_video is None and now_s * 1e3 > self.video_watchdog_timeout_ms)
+            )
+        )
+        watchdog = dl_wd or vid_wd or self._blackout
         rtt = self.ul.last_delay_ms + self.dl.last_delay_ms
         self._rtt_hist.append(rtt)
-        self.metrics.rtt_ms = float(np.mean(self._rtt_hist))
+        mean_rtt = float(np.mean(self._rtt_hist))
+        mean_vid = float(np.mean(self._vid_hist)) if self._vid_hist else 0.0
+        eff_loop = 0.0 if self.profile.name == NetworkProfileName.IDEAL else max(mean_rtt, mean_vid + self.dl.last_delay_ms)
+        self.metrics.rtt_ms = mean_rtt
+        self.metrics.video_delay_ms = self.ul.last_video_delay_ms
+        self.metrics.video_age_ms = vid_age_ms
+        self.metrics.effective_loop_delay_ms = eff_loop
         self.metrics.ul_sent = self.ul.sent
         self.metrics.ul_dropped = self.ul.dropped
+        self.metrics.video_sent = self.ul.video_sent
+        self.metrics.video_dropped = self.ul.video_dropped
         self.metrics.dl_sent = self.dl.sent
         self.metrics.dl_dropped = self.dl.dropped
         self.metrics.dl_age_ms = age_ms
+        self.metrics.dl_watchdog_active = dl_wd
+        self.metrics.video_watchdog_active = vid_wd
         self.metrics.watchdog_active = watchdog
         self.metrics.in_fade = self.ul.in_fade or self.dl.in_fade
+        self.metrics.blackout_active = self._blackout
         return payload, watchdog
