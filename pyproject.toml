@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hv22kv-robot-sim"
+version = "0.1.0"
+description = "1:1 22 kV Vietnamese live-line maintenance robot co-simulation (Isaac Lab v3 + CSM/Elmer E-field + 3-phase grid/FMU + 5G NR/Sionna + Shared Autonomy)"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+    "matplotlib>=3.8",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+fmu = ["fmpy>=0.3.20"]
+video = ["imageio>=2.34", "imageio-ffmpeg>=0.4.9", "pillow>=10.0"]
+sionna = ["sionna>=0.19"]
+rl = ["rsl-rl-lib>=2.3"]
+
+[tool.setuptools.packages.find]
+include = ["hv22kv*"]

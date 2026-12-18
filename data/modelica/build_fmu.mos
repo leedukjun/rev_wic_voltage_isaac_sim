@@ -1,0 +1,3 @@
+loadFile("HV22kVFeeder.mo"); getErrorString();
+buildModelFMU(HV22kVFeeder, version="2.0", fmuType="cs", fileNamePrefix="HV22kVFeeder");
+getErrorString();
